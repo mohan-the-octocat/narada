@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "narada-sdlc"
-version = "0.1.0"
+version = "0.1.1"
 description = "Narada — Autonomous 6-Step Software Factory SDLC Agent built on the Google Antigravity SDK for GitHub Actions"
 readme = "README.md"
 license = { text = "Apache-2.0" }

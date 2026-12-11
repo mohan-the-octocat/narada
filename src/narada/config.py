@@ -145,8 +145,8 @@ class NaradaConfig(pydantic.BaseModel):
 
     # SDK operational budgets & compaction
     models: StageModels = pydantic.Field(default_factory=StageModels)
-    max_model_calls_per_stage: int = pydantic.Field(default=60, ge=5)
-    max_tool_calls_per_stage: int = pydantic.Field(default=120, ge=10)
+    max_model_calls_per_stage: int = pydantic.Field(default=150, ge=5)
+    max_tool_calls_per_stage: int = pydantic.Field(default=500, ge=10)
     compaction_token_threshold: int = pydantic.Field(default=120_000, ge=16_000)
     command_timeout_seconds: float = pydantic.Field(default=300.0, gt=0)
     dry_run: bool = False
@@ -311,8 +311,8 @@ class NaradaConfig(pydantic.BaseModel):
             max_qa_retries=int(os.environ.get("NARADA_MAX_QA_RETRIES", "2")),
             max_parallel_worktrees=int(os.environ.get("NARADA_MAX_PARALLEL_WORKTREES", "3")),
             models=models,
-            max_model_calls_per_stage=int(os.environ.get("NARADA_MAX_MODEL_CALLS", "60")),
-            max_tool_calls_per_stage=int(os.environ.get("NARADA_MAX_TOOL_CALLS", "120")),
+            max_model_calls_per_stage=int(os.environ.get("NARADA_MAX_MODEL_CALLS", "150")),
+            max_tool_calls_per_stage=int(os.environ.get("NARADA_MAX_TOOL_CALLS", "500")),
             compaction_token_threshold=int(
                 os.environ.get("NARADA_COMPACTION_THRESHOLD", "120000")
             ),

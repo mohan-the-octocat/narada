@@ -79,14 +79,29 @@ class SdkAgentRunner:
         logger.info("Starting Antigravity SDK stage '%s'", stage)
         async with Agent(agent_config) as agent:
             response = await agent.chat(prompt)
+            usage = agent.conversation.total_usage
+            stop_reason = getattr(response, "stop_reason", "unknown")
             structured = await response.structured_output()
             if structured is not None:
                 parsed = schema.model_validate(structured)
             else:
                 raw_text = await response.text()
-                parsed = schema.model_validate(_extract_json_block(raw_text))
+                try:
+                    parsed = schema.model_validate(_extract_json_block(raw_text))
+                except (json.JSONDecodeError, ValueError) as exc:
+                    hint = (
+                        " The stage likely exhausted its tool-call or model-call budget "
+                        "(increase NARADA_MAX_TOOL_CALLS / NARADA_MAX_MODEL_CALLS)."
+                        if not raw_text.strip()
+                        else ""
+                    )
+                    raise RuntimeError(
+                        f"Stage '{stage}' did not return valid structured JSON for "
+                        f"{schema.__name__} (stop_reason={stop_reason}, "
+                        f"total_tokens={usage.total_token_count or 0}, "
+                        f"raw_text={raw_text[:200]!r}).{hint}"
+                    ) from exc
 
-            usage = agent.conversation.total_usage
             stage_usage = StageUsage(
                 stage=stage,
                 prompt_tokens=usage.prompt_token_count or 0,
@@ -99,7 +114,7 @@ class SdkAgentRunner:
                 "Completed stage '%s' (total_tokens=%d, stop_reason=%s)",
                 stage,
                 stage_usage.total_tokens,
-                getattr(response, "stop_reason", "unknown"),
+                stop_reason,
             )
             return parsed, stage_usage
 

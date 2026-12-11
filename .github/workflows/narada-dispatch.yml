@@ -19,9 +19,28 @@ jobs:
   run-for-external-repo:
     runs-on: ubuntu-latest
     steps:
+      - name: Check configured authentication secrets
+        id: check-auth
+        shell: bash
+        env:
+          APP_ID: ${{ vars.NARADA_APP_ID }}
+          APP_KEY: ${{ secrets.NARADA_APP_PRIVATE_KEY }}
+          WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        run: |
+          if [ -n "${APP_ID}" ] && [ -n "${APP_KEY}" ]; then
+            echo "use_app=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "use_app=false" >> "${GITHUB_OUTPUT}"
+          fi
+          if [ -n "${WIF_PROVIDER}" ]; then
+            echo "use_wif=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "use_wif=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Mint short-lived GitHub App token for target repo (preferred)
         id: app-token
-        if: ${{ vars.NARADA_APP_ID != '' && secrets.NARADA_APP_PRIVATE_KEY != '' }}
+        if: ${{ steps.check-auth.outputs.use_app == 'true' }}
         uses: actions/create-github-app-token@v1
         with:
           app-id: ${{ vars.NARADA_APP_ID }}
@@ -59,16 +78,17 @@ jobs:
           fetch-depth: 0
 
       - name: Authenticate to Google Cloud (Vertex WIF, optional)
-        if: ${{ vars.NARADA_USE_VERTEX == 'true' && secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        if: ${{ vars.NARADA_USE_VERTEX == 'true' && steps.check-auth.outputs.use_wif == 'true' }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
 
       - name: Set up uv and Python
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
+          activate-environment: false
           python-version: "3.12"
 
       - name: Run Narada SDLC against external target repository
@@ -89,7 +109,7 @@ jobs:
         run: |
           set -euo pipefail
           VENV_DIR="${RUNNER_TEMP}/narada-venv"
-          uv venv "${VENV_DIR}" --python 3.12
+          uv venv --clear "${VENV_DIR}" --python 3.12
           uv pip install --python "${VENV_DIR}/bin/python" "${NARADA_HOME}"
           "${VENV_DIR}/bin/narada" run --workspace "${GITHUB_WORKSPACE}/target-repo"
 

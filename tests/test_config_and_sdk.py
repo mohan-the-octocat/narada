@@ -13,6 +13,7 @@ from narada.schemas import BlueprintOutput, QaReportOutput, SecurityReviewOutput
 from narada.subagents import (
     SPECIALIST_AGENT_NAMES,
     build_stage_agent_config,
+    is_os_sandbox_blocked_by_apparmor,
     list_available_skills,
     load_specialist_subagents,
 )
@@ -122,8 +123,11 @@ def test_auth_modes_gemini_and_vertex(tmp_path: Path, monkeypatch: pytest.Monkey
         c_bad.build_sdk_auth_kwargs()
 
 
-def test_real_sdk_local_agent_configs_validate_all_stages(tmp_path: Path) -> None:
+def test_real_sdk_local_agent_configs_validate_all_stages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Validates every stage config against live google-antigravity Pydantic validators."""
+    monkeypatch.setattr("narada.subagents.is_os_sandbox_blocked_by_apparmor", lambda: False)
     cfg = NaradaConfig(
         issue_number=12,
         repository="org/repo",
@@ -190,3 +194,69 @@ def test_real_sdk_local_agent_configs_validate_all_stages(tmp_path: Path) -> Non
     assert types.BuiltinTools.CREATE_FILE not in (sec_cfg.capabilities.enabled_tools or [])
     assert types.BuiltinTools.EDIT_FILE not in (sec_cfg.capabilities.enabled_tools or [])
     assert sec_cfg.app_data_dir != qa_cfg.app_data_dir
+
+
+def test_apparmor_sandbox_detection_and_auto_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    blocked_sysctl = tmp_path / "blocked"
+    blocked_sysctl.write_text("1\n", encoding="utf-8")
+    open_sysctl = tmp_path / "open"
+    open_sysctl.write_text("0\n", encoding="utf-8")
+
+    monkeypatch.setattr("narada.subagents.sys.platform", "linux")
+    assert is_os_sandbox_blocked_by_apparmor(blocked_sysctl) is True
+    assert is_os_sandbox_blocked_by_apparmor(open_sysctl) is False
+    assert is_os_sandbox_blocked_by_apparmor(tmp_path / "missing") is False
+
+    monkeypatch.setattr("narada.subagents.sys.platform", "darwin")
+    assert is_os_sandbox_blocked_by_apparmor(blocked_sysctl) is False
+
+    # Verify build_stage_agent_config automatically disables sbox when AppArmor blocks userns
+    monkeypatch.setattr("narada.subagents.is_os_sandbox_blocked_by_apparmor", lambda: True)
+    cfg = NaradaConfig(
+        issue_number=9,
+        repository="org/repo",
+        target_repo_path=tmp_path,
+        gemini_api_key="test-key",
+        enable_sandbox=True,
+    )
+    audit = AuditLogger(tmp_path / ".narada-runtime" / "audit-log.jsonl")
+    with caplog.at_level("WARNING"):
+        stage_cfg = build_stage_agent_config(
+            config=cfg,
+            stage="repo_architect",
+            skill_name="repo-architect",
+            workspace_dir=tmp_path,
+            system_instructions="Map repo.",
+            audit_logger=audit,
+        )
+    assert stage_cfg.capabilities.run_command_config is not None
+    assert stage_cfg.capabilities.run_command_config.enable_sandbox is False
+    assert "AppArmor restricts unprivileged user namespaces" in caplog.text
+
+
+def test_default_stage_budgets_and_env_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NARADA_MAX_TOOL_CALLS", raising=False)
+    monkeypatch.delenv("NARADA_MAX_MODEL_CALLS", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    default_cfg = NaradaConfig.from_env(
+        issue_number=9,
+        repository="org/repo",
+        target_repo_path=tmp_path,
+    )
+    assert default_cfg.max_tool_calls_per_stage == 500
+    assert default_cfg.max_model_calls_per_stage == 150
+
+    monkeypatch.setenv("NARADA_MAX_TOOL_CALLS", "750")
+    monkeypatch.setenv("NARADA_MAX_MODEL_CALLS", "250")
+    override_cfg = NaradaConfig.from_env(
+        issue_number=9,
+        repository="org/repo",
+        target_repo_path=tmp_path,
+    )
+    assert override_cfg.max_tool_calls_per_stage == 750
+    assert override_cfg.max_model_calls_per_stage == 250

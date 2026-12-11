@@ -104,8 +104,20 @@ jobs:
           fetch-depth: 0
           token: ${{ github.token }}
 
+      - name: Check Vertex WIF configuration
+        id: check-wif
+        shell: bash
+        env:
+          WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        run: |
+          if [ -n "${WIF_PROVIDER}" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Authenticate to Google Cloud (Vertex WIF, optional)
-        if: ${{ inputs.use_vertex && secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        if: ${{ inputs.use_vertex && steps.check-wif.outputs.enabled == 'true' }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
@@ -142,8 +154,20 @@ jobs:
           fetch-depth: 0
           token: ${{ github.token }}
 
+      - name: Check Vertex WIF configuration
+        id: check-wif
+        shell: bash
+        env:
+          WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        run: |
+          if [ -n "${WIF_PROVIDER}" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Authenticate to Google Cloud (Vertex WIF, optional)
-        if: ${{ inputs.use_vertex && secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        if: ${{ inputs.use_vertex && steps.check-wif.outputs.enabled == 'true' }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
@@ -177,8 +201,20 @@ jobs:
           fetch-depth: 0
           token: ${{ github.token }}
 
+      - name: Check Vertex WIF configuration
+        id: check-wif
+        shell: bash
+        env:
+          WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+        run: |
+          if [ -n "${WIF_PROVIDER}" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Authenticate to Google Cloud (Vertex WIF, optional)
-        if: ${{ inputs.use_vertex && secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        if: ${{ inputs.use_vertex && steps.check-wif.outputs.enabled == 'true' }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}

@@ -1,6 +1,11 @@
 # Copy into `.github/workflows/narada.yml` in ANY external repository.
 # Triggers Narada automatically when an issue is labeled "Narada", manually via
 # Actions -> Run workflow, or on `/narada approve` / `/narada merge` comments.
+#
+# Prerequisites in target repo:
+#   1. Settings -> Actions -> General -> Workflow permissions:
+#      Enable "Allow GitHub Actions to create and approve pull requests".
+#   2. Settings -> Secrets -> Actions: add `GEMINI_API_KEY` (or configure Vertex AI).
 name: "Narada SDLC"
 
 on:

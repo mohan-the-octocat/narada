@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,27 @@ from google.antigravity import LocalAgentConfig, types
 
 from narada.config import NaradaConfig
 from narada.guardrails import AuditLogger, build_stage_policies
+
+logger = logging.getLogger(__name__)
+_APPARMOR_USERNS_SYSCTL = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+
+
+def is_os_sandbox_blocked_by_apparmor(
+    sysctl_path: Path = _APPARMOR_USERNS_SYSCTL,
+) -> bool:
+    """Returns True on Linux hosts where AppArmor blocks unprivileged user namespaces.
+
+    Ubuntu 24.04+ (including GitHub-hosted `ubuntu-latest` runners) sets
+    `kernel.apparmor_restrict_unprivileged_userns = 1`, which causes the
+    Antigravity SDK's `sbox` helper to fail `run_command` with
+    `ioctl SIOCSIFFLAGS: operation not permitted` / `connection reset by peer`.
+    """
+    if sys.platform != "linux":
+        return False
+    try:
+        return sysctl_path.read_text(encoding="utf-8").strip() == "1"
+    except OSError:
+        return False
 
 SPECIALIST_AGENT_NAMES: tuple[str, ...] = (
     "security-analyst",
@@ -139,9 +162,20 @@ def build_stage_agent_config(
     if enable_subagents:
         enabled_tools.append(types.BuiltinTools.INVOKE_SUBAGENT)
 
+    effective_sandbox = config.enable_sandbox
+    if effective_sandbox and allow_shell and is_os_sandbox_blocked_by_apparmor():
+        logger.warning(
+            "Stage '%s': AppArmor restricts unprivileged user namespaces "
+            "(kernel.apparmor_restrict_unprivileged_userns=1); disabling SDK OS sandbox "
+            "(sbox) to prevent run_command failures. Layer-1 SDK policies and PreToolCall "
+            "hooks remain enforced.",
+            stage,
+        )
+        effective_sandbox = False
+
     run_cmd_cfg = (
         types.RunCommandConfig(
-            enable_sandbox=config.enable_sandbox,
+            enable_sandbox=effective_sandbox,
             timeout_seconds=config.command_timeout_seconds,
             enable_daemons=False,
         )

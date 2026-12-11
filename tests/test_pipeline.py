@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pydantic
+import pytest
 from google.antigravity import LocalAgentConfig, types
 
 from narada.config import GateMode, NaradaConfig, PipelinePhase
@@ -399,3 +400,52 @@ async def test_security_escalation_and_frozen_path_diff_block_automerge(tmp_path
     assert LABEL_SECURITY_ESCALATION in gh.labels_added
     sec_md = (repo / "docs/narada/issue-10/05-SECURITY-REVIEW.md").read_text(encoding="utf-8")
     assert "Frozen path modified in diff" in sec_md
+
+
+async def test_sdk_agent_runner_reports_clear_error_on_empty_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from narada.pipeline import SdkAgentRunner
+    from narada.schemas import PrdValidationOutput
+
+    class _EmptyResponse:
+        stop_reason = "StopReason.MAX_TOOL_CALLS"
+
+        async def structured_output(self):
+            return None
+
+        async def text(self) -> str:
+            return ""
+
+    class _FakeAgent:
+        def __init__(self, _cfg):
+            self.conversation = SimpleNamespace(
+                total_usage=SimpleNamespace(
+                    prompt_token_count=100,
+                    cached_content_token_count=0,
+                    candidates_token_count=10,
+                    thoughts_token_count=0,
+                    total_token_count=110,
+                )
+            )
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def chat(self, _prompt):
+            return _EmptyResponse()
+
+    monkeypatch.setattr("narada.pipeline.Agent", _FakeAgent)
+    runner = SdkAgentRunner()
+    with pytest.raises(RuntimeError, match="NARADA_MAX_TOOL_CALLS"):
+        await runner.run_stage(
+            stage="prd_validator",
+            agent_config=None,  # type: ignore[arg-type]
+            prompt="validate",
+            schema=PrdValidationOutput,
+        )

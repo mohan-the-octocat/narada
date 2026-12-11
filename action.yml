@@ -73,6 +73,14 @@ inputs:
     description: "Maximum parallel Git worktrees for Step 03 feature-builder."
     required: false
     default: "3"
+  max-tool-calls:
+    description: "Maximum tool calls per stage (shared across parallel specialist sub-agents in Step 02B)."
+    required: false
+    default: "500"
+  max-model-calls:
+    description: "Maximum model calls per stage."
+    required: false
+    default: "150"
   model:
     description: "Optional default Gemini model override (leave blank to use Antigravity SDK default)."
     required: false
@@ -142,9 +150,10 @@ runs:
   using: "composite"
   steps:
     - name: Set up uv and Python
-      uses: astral-sh/setup-uv@v5
+      uses: astral-sh/setup-uv@v7
       with:
         enable-cache: true
+        activate-environment: false
         python-version: ${{ inputs.python-version }}
 
     - name: Install Narada & Google Antigravity SDK into isolated runner venv
@@ -154,7 +163,7 @@ runs:
       run: |
         set -euo pipefail
         VENV_DIR="${RUNNER_TEMP}/narada-venv"
-        uv venv "${VENV_DIR}" --python "${{ inputs.python-version }}"
+        uv venv --clear "${VENV_DIR}" --python "${{ inputs.python-version }}"
         uv pip install --python "${VENV_DIR}/bin/python" "${ACTION_PATH}"
 
     - name: Run Narada 6-Step SDLC Pipeline
@@ -179,6 +188,8 @@ runs:
         NARADA_ENABLE_SANDBOX: ${{ inputs.enable-sandbox }}
         NARADA_MAX_QA_RETRIES: ${{ inputs.max-qa-retries }}
         NARADA_MAX_PARALLEL_WORKTREES: ${{ inputs.max-parallel-worktrees }}
+        NARADA_MAX_TOOL_CALLS: ${{ inputs.max-tool-calls }}
+        NARADA_MAX_MODEL_CALLS: ${{ inputs.max-model-calls }}
         NARADA_MODEL: ${{ inputs.model }}
         NARADA_MODEL_ARCHITECT: ${{ inputs.model-architect }}
         NARADA_MODEL_BUILDER: ${{ inputs.model-builder }}
