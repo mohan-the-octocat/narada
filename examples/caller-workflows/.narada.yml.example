@@ -1,0 +1,22 @@
+# Optional per-repository configuration placed at `<target-repo>/.narada.yml`.
+# Narada merges these settings with GitHub Action inputs automatically.
+
+# Paths deterministically frozen against create/edit/shell-write by Layer-1 guardrails
+frozen_paths:
+  - ledger/
+  - infra/prod/
+
+# Optional explicit test commands for Step 03, Step 04, and Step 06
+test_commands:
+  - pytest -q
+
+# Merge strategy when auto-merge or Gate #3 runs: squash | merge | rebase
+merge_method: squash
+
+# Repo-relative folder where SDLC artifacts are committed
+artifact_dir: docs/narada
+
+# Additional engineering rules appended to every Narada stage prompt
+extra_instructions: |
+  - Never add new runtime dependencies without justification in the Functional Spec.
+  - All external HTTP calls must enforce explicit timeouts and fail-closed fallbacks.

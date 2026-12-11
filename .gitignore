@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Narada runtime artifacts & scratch worktrees
+.narada-worktrees/
+.narada-runtime/
+.narada-app-data/
+audit-log.jsonl
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/

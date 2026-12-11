@@ -1,0 +1,104 @@
+name: "Narada Centralized Webhook Dispatcher Runner"
+
+# Triggered via GitHub REST API `repository_dispatch` from the Narada Cloud Run
+# webhook service whenever an external repository labels an issue with "Narada"
+# (zero workflow YAML required in the external repository).
+on:
+  repository_dispatch:
+    types: [narada_issue]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: narada-dispatch-${{ github.event.client_payload.target_repo }}-${{ github.event.client_payload.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  run-for-external-repo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint short-lived GitHub App token for target repo (preferred)
+        id: app-token
+        if: ${{ vars.NARADA_APP_ID != '' && secrets.NARADA_APP_PRIVATE_KEY != '' }}
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ vars.NARADA_APP_ID }}
+          private-key: ${{ secrets.NARADA_APP_PRIVATE_KEY }}
+          owner: ${{ github.event.client_payload.target_owner }}
+          repositories: ${{ github.event.client_payload.target_repo_name }}
+
+      - name: Resolve target repository token
+        id: resolve-token
+        shell: bash
+        env:
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          PAT_TOKEN: ${{ secrets.NARADA_CROSS_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          TOKEN="${APP_TOKEN:-$PAT_TOKEN}"
+          if [ -z "${TOKEN}" ]; then
+            echo "::error::Configure either NARADA_APP_ID + NARADA_APP_PRIVATE_KEY or NARADA_CROSS_REPO_TOKEN."
+            exit 1
+          fi
+          echo "::add-mask::${TOKEN}"
+          echo "token=${TOKEN}" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout Narada runtime into .narada-engine
+        uses: actions/checkout@v4
+        with:
+          path: .narada-engine
+
+      - name: Checkout external target repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.client_payload.target_repo }}
+          token: ${{ steps.resolve-token.outputs.token }}
+          path: target-repo
+          fetch-depth: 0
+
+      - name: Authenticate to Google Cloud (Vertex WIF, optional)
+        if: ${{ vars.NARADA_USE_VERTEX == 'true' && secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Run Narada SDLC against external target repository
+        shell: bash
+        env:
+          NARADA_HOME: ${{ github.workspace }}/.narada-engine
+          NARADA_ISSUE_NUMBER: ${{ github.event.client_payload.issue_number }}
+          NARADA_REPOSITORY: ${{ github.event.client_payload.target_repo }}
+          GITHUB_TOKEN: ${{ steps.resolve-token.outputs.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NARADA_USE_VERTEX: ${{ vars.NARADA_USE_VERTEX || 'false' }}
+          GOOGLE_CLOUD_PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT || '' }}
+          GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION || '' }}
+          VERTEX_API_KEY: ${{ secrets.VERTEX_API_KEY }}
+          NARADA_GATE_MODE: ${{ github.event.client_payload.gate_mode || 'autonomous' }}
+          NARADA_PHASE: ${{ github.event.client_payload.phase || 'all' }}
+          NARADA_AUTO_MERGE: ${{ github.event.client_payload.auto_merge || 'true' }}
+        run: |
+          set -euo pipefail
+          VENV_DIR="${RUNNER_TEMP}/narada-venv"
+          uv venv "${VENV_DIR}" --python 3.12
+          uv pip install --python "${VENV_DIR}/bin/python" "${NARADA_HOME}"
+          "${VENV_DIR}/bin/narada" run --workspace "${GITHUB_WORKSPACE}/target-repo"
+
+      - name: Upload SDLC Artifacts & Audit Log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: narada-${{ github.event.client_payload.target_repo_name }}-issue-${{ github.event.client_payload.issue_number }}
+          if-no-files-found: ignore
+          path: |
+            target-repo/docs/narada/issue-${{ github.event.client_payload.issue_number }}/
+            target-repo/.narada-runtime/issue-${{ github.event.client_payload.issue_number }}/audit-log.jsonl

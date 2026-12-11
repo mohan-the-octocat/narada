@@ -1,0 +1,223 @@
+name: "Narada Reusable SDLC Workflow"
+
+on:
+  workflow_call:
+    inputs:
+      issue_number:
+        description: "GitHub Issue number to process."
+        required: true
+        type: number
+      gate_mode:
+        description: "'autonomous' (single job, auto-merge) or 'gated' (multi-job with GitHub Environment approval gates)."
+        required: false
+        type: string
+        default: "autonomous"
+      phase:
+        description: "Phase for autonomous/direct runs ('all', 'blueprint', 'implement', 'merge')."
+        required: false
+        type: string
+        default: "all"
+      auto_merge:
+        description: "Auto-merge PR when QA & InfoSec pass (autonomous mode)."
+        required: false
+        type: boolean
+        default: true
+      merge_method:
+        description: "Merge strategy: squash, merge, or rebase."
+        required: false
+        type: string
+        default: "squash"
+      base_branch:
+        description: "Optional base branch override."
+        required: false
+        type: string
+        default: ""
+      frozen_paths:
+        description: "Comma-separated frozen paths protected by Layer-1 guardrails."
+        required: false
+        type: string
+        default: ""
+      use_vertex:
+        description: "Authenticate via Vertex AI instead of Gemini Developer API."
+        required: false
+        type: boolean
+        default: false
+      vertex_project:
+        description: "GCP project ID for Vertex AI Standard Mode."
+        required: false
+        type: string
+        default: ""
+      vertex_location:
+        description: "GCP region for Vertex AI Standard Mode."
+        required: false
+        type: string
+        default: ""
+      model:
+        description: "Optional default model override."
+        required: false
+        type: string
+        default: ""
+      gate1_environment:
+        description: "GitHub Environment name guarding Human Gate #1 (Blueprint -> Build) when gate_mode=gated."
+        required: false
+        type: string
+        default: "narada-gate-1"
+      gate3_environment:
+        description: "GitHub Environment name guarding Human Gate #3 (Final Merge) when gate_mode=gated."
+        required: false
+        type: string
+        default: "narada-gate-3"
+      narada_ref:
+        description: "Git ref of mohan-the-octocat/narada to execute."
+        required: false
+        type: string
+        default: "v1"
+    secrets:
+      GEMINI_API_KEY:
+        required: false
+      VERTEX_API_KEY:
+        required: false
+      GCP_WORKLOAD_IDENTITY_PROVIDER:
+        required: false
+      GCP_SERVICE_ACCOUNT:
+        required: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write
+
+concurrency:
+  group: narada-issue-${{ inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  # Mode A: Autonomous end-to-end (Steps 01 -> 06 + auto-merge if QA & InfoSec pass)
+  autonomous:
+    if: ${{ inputs.gate_mode == 'autonomous' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Authenticate to Google Cloud (Vertex WIF, optional)
+        if: ${{ inputs.use_vertex && secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Run Narada Software Factory (Autonomous)
+        uses: mohan-the-octocat/narada@v1
+        with:
+          issue-number: ${{ inputs.issue_number }}
+          github-token: ${{ github.token }}
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          use-vertex: ${{ inputs.use_vertex }}
+          vertex-project: ${{ inputs.vertex_project }}
+          vertex-location: ${{ inputs.vertex_location }}
+          vertex-api-key: ${{ secrets.VERTEX_API_KEY }}
+          gate-mode: autonomous
+          phase: ${{ inputs.phase }}
+          auto-merge: ${{ inputs.auto_merge }}
+          merge-method: ${{ inputs.merge_method }}
+          base-branch: ${{ inputs.base_branch }}
+          frozen-paths: ${{ inputs.frozen_paths }}
+          model: ${{ inputs.model }}
+
+  # Mode B: Gated multi-job pipeline using GitHub Environments for Human Gate #1 and Gate #3
+  blueprint:
+    if: ${{ inputs.gate_mode == 'gated' }}
+    runs-on: ubuntu-latest
+    outputs:
+      pr_number: ${{ steps.bp.outputs.pr-number }}
+      branch: ${{ steps.bp.outputs.branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Authenticate to Google Cloud (Vertex WIF, optional)
+        if: ${{ inputs.use_vertex && secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Steps 01-02C — Blueprint & 5-Specialist PRD Validation
+        id: bp
+        uses: mohan-the-octocat/narada@v1
+        with:
+          issue-number: ${{ inputs.issue_number }}
+          github-token: ${{ github.token }}
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          use-vertex: ${{ inputs.use_vertex }}
+          vertex-project: ${{ inputs.vertex_project }}
+          vertex-location: ${{ inputs.vertex_location }}
+          vertex-api-key: ${{ secrets.VERTEX_API_KEY }}
+          gate-mode: gated
+          phase: blueprint
+          base-branch: ${{ inputs.base_branch }}
+          frozen-paths: ${{ inputs.frozen_paths }}
+          model: ${{ inputs.model }}
+
+  implement-and-verify:
+    if: ${{ inputs.gate_mode == 'gated' }}
+    needs: blueprint
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.gate1_environment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Authenticate to Google Cloud (Vertex WIF, optional)
+        if: ${{ inputs.use_vertex && secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Steps 03-06 — Parallel Build, Zero-Context QA, InfoSec & Walkthrough
+        uses: mohan-the-octocat/narada@v1
+        with:
+          issue-number: ${{ inputs.issue_number }}
+          github-token: ${{ github.token }}
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          use-vertex: ${{ inputs.use_vertex }}
+          vertex-project: ${{ inputs.vertex_project }}
+          vertex-location: ${{ inputs.vertex_location }}
+          vertex-api-key: ${{ secrets.VERTEX_API_KEY }}
+          gate-mode: gated
+          phase: implement
+          auto-merge: "false"
+          base-branch: ${{ inputs.base_branch }}
+          frozen-paths: ${{ inputs.frozen_paths }}
+          model: ${{ inputs.model }}
+
+  merge-release:
+    if: ${{ inputs.gate_mode == 'gated' }}
+    needs: implement-and-verify
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.gate3_environment }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Human Gate #3 — Verified PR Merge
+        uses: mohan-the-octocat/narada@v1
+        with:
+          issue-number: ${{ inputs.issue_number }}
+          github-token: ${{ github.token }}
+          gate-mode: gated
+          phase: merge
+          merge-method: ${{ inputs.merge_method }}
+          base-branch: ${{ inputs.base_branch }}

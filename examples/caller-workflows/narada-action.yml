@@ -1,0 +1,100 @@
+# Copy into `.github/workflows/narada.yml` in ANY external repository.
+# Triggers Narada automatically when an issue is labeled "Narada", manually via
+# Actions -> Run workflow, or on `/narada approve` / `/narada merge` comments.
+name: "Narada SDLC"
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "GitHub Issue number"
+        required: true
+        type: number
+      gate_mode:
+        description: "Execution mode"
+        required: false
+        default: "autonomous"
+        type: choice
+        options: [autonomous, gated]
+      phase:
+        description: "Pipeline phase"
+        required: false
+        default: "all"
+        type: choice
+        options: [all, blueprint, implement, merge]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  # id-token: write  # Uncomment when using Vertex AI Workload Identity Federation
+
+concurrency:
+  group: narada-issue-${{ github.event.issue.number || inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  narada:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && github.event.label.name == 'Narada') ||
+      (github.event_name == 'issue_comment' && (
+        startsWith(github.event.comment.body, '/narada run') ||
+        startsWith(github.event.comment.body, '/narada approve') ||
+        startsWith(github.event.comment.body, '/narada merge')
+      ))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine issue number and phase
+        id: ctx
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_NUM: ${{ github.event.issue.number || inputs.issue_number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          INPUT_GATE_MODE: ${{ inputs.gate_mode || 'autonomous' }}
+          INPUT_PHASE: ${{ inputs.phase || 'all' }}
+        run: |
+          set -euo pipefail
+          GATE_MODE="${INPUT_GATE_MODE}"
+          PHASE="${INPUT_PHASE}"
+          if [ "${EVENT_NAME}" = "issue_comment" ]; then
+            case "${COMMENT_BODY}" in
+              "/narada approve"*) GATE_MODE="gated"; PHASE="implement" ;;
+              "/narada merge"*)   GATE_MODE="gated"; PHASE="merge" ;;
+              "/narada run"*)     PHASE="all" ;;
+            esac
+          fi
+          echo "issue_number=${ISSUE_NUM}" >> "${GITHUB_OUTPUT}"
+          echo "gate_mode=${GATE_MODE}" >> "${GITHUB_OUTPUT}"
+          echo "phase=${PHASE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      # Optional: Vertex AI via Workload Identity Federation (instead of GEMINI_API_KEY)
+      # - uses: google-github-actions/auth@v2
+      #   with:
+      #     workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      #     service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Run Narada 6-Step Software Factory
+        uses: mohan-the-octocat/narada@v1
+        with:
+          issue-number: ${{ steps.ctx.outputs.issue_number }}
+          github-token: ${{ github.token }}
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
+          # use-vertex: "true"
+          # vertex-project: ${{ vars.GOOGLE_CLOUD_PROJECT }}
+          # vertex-location: "us-central1"
+          gate-mode: ${{ steps.ctx.outputs.gate_mode }}
+          phase: ${{ steps.ctx.outputs.phase }}
+          auto-merge: "true"
+          merge-method: "squash"

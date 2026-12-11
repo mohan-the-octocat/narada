@@ -1,0 +1,201 @@
+name: "Narada Software Factory SDLC"
+description: "Autonomous 6-step Software Factory SDLC agent built on the Google Antigravity SDK. Turns a GitHub Issue into PRD, 5-specialist review, Functional Spec, sandboxed code, zero-context QA, zero-trust InfoSec review, and a merged PR."
+author: "Mohan Sridharan"
+branding:
+  icon: "cpu"
+  color: "blue"
+
+inputs:
+  issue-number:
+    description: "GitHub Issue number to process through the 6-step SDLC pipeline."
+    required: true
+  github-token:
+    description: "GitHub token with contents:write, issues:write, and pull-requests:write permissions."
+    required: false
+    default: ${{ github.token }}
+  repository:
+    description: "Target repository in 'owner/repo' format (defaults to current github.repository)."
+    required: false
+    default: ${{ github.repository }}
+  gemini-api-key:
+    description: "Gemini Developer API key (https://aistudio.google.com/app/api-keys)."
+    required: false
+    default: ""
+  use-vertex:
+    description: "Set to 'true' to authenticate against Vertex AI / Gemini Enterprise Agent Platform."
+    required: false
+    default: "false"
+  vertex-project:
+    description: "GCP project ID for Vertex AI Standard Mode (ADC / Workload Identity Federation)."
+    required: false
+    default: ""
+  vertex-location:
+    description: "GCP region for Vertex AI Standard Mode (e.g. us-central1)."
+    required: false
+    default: ""
+  vertex-api-key:
+    description: "Vertex AI Express Mode API key (alternative to project/location ADC)."
+    required: false
+    default: ""
+  gate-mode:
+    description: "'autonomous' (runs Steps 01-06 end-to-end) or 'gated' (pauses at Gate #1 Blueprint and Gate #3 Merge)."
+    required: false
+    default: "autonomous"
+  phase:
+    description: "Pipeline phase: 'all', 'blueprint', 'implement', or 'merge'."
+    required: false
+    default: "all"
+  auto-merge:
+    description: "Auto-merge the PR in autonomous mode when both QA and InfoSec pass ('true' or 'false')."
+    required: false
+    default: "true"
+  merge-method:
+    description: "GitHub PR merge strategy: 'squash', 'merge', or 'rebase'."
+    required: false
+    default: "squash"
+  base-branch:
+    description: "Target base branch (auto-detects repository default branch if omitted)."
+    required: false
+    default: ""
+  frozen-paths:
+    description: "Comma-separated repo-relative paths frozen against modification (merged with .narada.yml)."
+    required: false
+    default: ""
+  enable-sandbox:
+    description: "Enable Antigravity SDK OS-level command sandboxing for run_command ('true' or 'false')."
+    required: false
+    default: "true"
+  max-qa-retries:
+    description: "Maximum feature-builder repair loops when zero-context blackbox-qa fails."
+    required: false
+    default: "2"
+  max-parallel-worktrees:
+    description: "Maximum parallel Git worktrees for Step 03 feature-builder."
+    required: false
+    default: "3"
+  model:
+    description: "Optional default Gemini model override (leave blank to use Antigravity SDK default)."
+    required: false
+    default: ""
+  model-architect:
+    description: "Optional model override for Step 02C system-architect."
+    required: false
+    default: ""
+  model-builder:
+    description: "Optional model override for Step 03 feature-builder."
+    required: false
+    default: ""
+  model-qa:
+    description: "Optional model override for Step 04 blackbox-qa."
+    required: false
+    default: ""
+  model-security:
+    description: "Optional model override for Step 05 sec-reviewer."
+    required: false
+    default: ""
+  artifact-dir:
+    description: "Target-repo relative directory where SDLC artifacts are committed."
+    required: false
+    default: "docs/narada"
+  python-version:
+    description: "Python version used to run the Narada Antigravity SDK runtime."
+    required: false
+    default: "3.12"
+  dry-run:
+    description: "Run SDLC agents locally without pushing branches, opening PRs, or merging."
+    required: false
+    default: "false"
+
+outputs:
+  issue-number:
+    description: "Processed GitHub issue number."
+    value: ${{ steps.narada.outputs.issue_number }}
+  branch:
+    description: "Integration branch created/updated by Narada."
+    value: ${{ steps.narada.outputs.branch }}
+  gate-status:
+    description: "Terminal status (merged, awaiting_blueprint_approval, awaiting_merge_approval, qa_failed, security_escalated, completed)."
+    value: ${{ steps.narada.outputs.gate_status }}
+  pr-number:
+    description: "Pull Request number created or updated by Narada."
+    value: ${{ steps.narada.outputs.pr_number }}
+  pr-url:
+    description: "Pull Request HTML URL."
+    value: ${{ steps.narada.outputs.pr_url }}
+  qa-verdict:
+    description: "Step 04 zero-context blackbox-qa verdict (PASS, FAIL, NOT_RUN)."
+    value: ${{ steps.narada.outputs.qa_verdict }}
+  sec-verdict:
+    description: "Step 05 zero-context sec-reviewer verdict (PASS, ESCALATE, SKIPPED, NOT_RUN)."
+    value: ${{ steps.narada.outputs.sec_verdict }}
+  merged:
+    description: "'true' if Narada merged the Pull Request."
+    value: ${{ steps.narada.outputs.merged }}
+  artifact-dir:
+    description: "Repo-relative path containing committed SDLC artifacts."
+    value: ${{ steps.narada.outputs.artifact_dir }}
+  blocked-tool-calls:
+    description: "Count of tool calls deterministically blocked by Layer-1 Zero-Trust guardrails."
+    value: ${{ steps.narada.outputs.blocked_tool_calls }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up uv and Python
+      uses: astral-sh/setup-uv@v5
+      with:
+        enable-cache: true
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install Narada & Google Antigravity SDK into isolated runner venv
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        VENV_DIR="${RUNNER_TEMP}/narada-venv"
+        uv venv "${VENV_DIR}" --python "${{ inputs.python-version }}"
+        uv pip install --python "${VENV_DIR}/bin/python" "${ACTION_PATH}"
+
+    - name: Run Narada 6-Step SDLC Pipeline
+      id: narada
+      shell: bash
+      env:
+        NARADA_HOME: ${{ github.action_path }}
+        NARADA_ISSUE_NUMBER: ${{ inputs.issue-number }}
+        NARADA_REPOSITORY: ${{ inputs.repository }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        GEMINI_API_KEY: ${{ inputs.gemini-api-key }}
+        NARADA_USE_VERTEX: ${{ inputs.use-vertex }}
+        GOOGLE_CLOUD_PROJECT: ${{ inputs.vertex-project }}
+        GOOGLE_CLOUD_LOCATION: ${{ inputs.vertex-location }}
+        VERTEX_API_KEY: ${{ inputs.vertex-api-key }}
+        NARADA_GATE_MODE: ${{ inputs.gate-mode }}
+        NARADA_PHASE: ${{ inputs.phase }}
+        NARADA_AUTO_MERGE: ${{ inputs.auto-merge }}
+        NARADA_MERGE_METHOD: ${{ inputs.merge-method }}
+        NARADA_BASE_BRANCH: ${{ inputs.base-branch }}
+        NARADA_FROZEN_PATHS: ${{ inputs.frozen-paths }}
+        NARADA_ENABLE_SANDBOX: ${{ inputs.enable-sandbox }}
+        NARADA_MAX_QA_RETRIES: ${{ inputs.max-qa-retries }}
+        NARADA_MAX_PARALLEL_WORKTREES: ${{ inputs.max-parallel-worktrees }}
+        NARADA_MODEL: ${{ inputs.model }}
+        NARADA_MODEL_ARCHITECT: ${{ inputs.model-architect }}
+        NARADA_MODEL_BUILDER: ${{ inputs.model-builder }}
+        NARADA_MODEL_QA: ${{ inputs.model-qa }}
+        NARADA_MODEL_SECURITY: ${{ inputs.model-security }}
+        NARADA_ARTIFACT_DIR: ${{ inputs.artifact-dir }}
+        NARADA_DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        set -euo pipefail
+        "${RUNNER_TEMP}/narada-venv/bin/narada" run
+
+    - name: Upload Narada SDLC Artifacts & Layer-1 Audit Log
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: narada-sdlc-issue-${{ inputs.issue-number }}
+        if-no-files-found: ignore
+        path: |
+          ${{ inputs.artifact-dir }}/issue-${{ inputs.issue-number }}/
+          .narada-runtime/issue-${{ inputs.issue-number }}/audit-log.jsonl

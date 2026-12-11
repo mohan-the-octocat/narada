@@ -1,0 +1,31 @@
+name: "Narada CI"
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/bin/python -e ".[dev]"
+
+      - name: Lint with ruff
+        run: .venv/bin/ruff check src tests webhook
+
+      - name: Validate skills & sub-agent metadata
+        run: .venv/bin/narada list-skills
+
+      - name: Run unit & integration tests
+        run: .venv/bin/pytest -v

@@ -1,0 +1,39 @@
+# Copy into `.github/workflows/narada.yml` in an external repository to invoke
+# Narada via its centralized Reusable Workflow (`workflow_call`).
+# Set `gate_mode: gated` to use GitHub Environment approval gates for Gate #1 & Gate #3.
+name: "Narada SDLC (Reusable Workflow)"
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "GitHub Issue number"
+        required: true
+        type: number
+      gate_mode:
+        description: "autonomous or gated"
+        required: false
+        default: "autonomous"
+        type: choice
+        options: [autonomous, gated]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  sdlc:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      github.event.label.name == 'Narada'
+    uses: mohan-the-octocat/narada/.github/workflows/narada-sdlc.yml@v1
+    with:
+      issue_number: ${{ fromJSON(github.event.issue.number || inputs.issue_number) }}
+      gate_mode: ${{ inputs.gate_mode || 'autonomous' }}
+      auto_merge: true
+      merge_method: squash
+    secrets: inherit
