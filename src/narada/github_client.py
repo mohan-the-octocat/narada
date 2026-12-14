@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -104,6 +104,7 @@ class GitHubClient:
         repository: str,
         token: str,
         api_url: str = "https://api.github.com",
+        server_url: str = "https://github.com",
         timeout: float = 30.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
@@ -111,10 +112,11 @@ class GitHubClient:
         self.owner, self.repo = repository.split("/", 1)
         self.token = token
         self.api_url = api_url.rstrip("/")
+        self.server_url = server_url.rstrip("/")
         headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "narada-sdlc/0.1.0",
+            "User-Agent": "narada-sdlc/0.2.0",
         }
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -125,6 +127,16 @@ class GitHubClient:
             follow_redirects=True,
             transport=transport,
         )
+
+    def blob_url(self, ref: str, rel_path: str) -> str:
+        """Builds a clickable GitHub blob URL for an artifact at a specific commit SHA or branch."""
+        clean_path = quote(rel_path.lstrip("/"), safe="/-_.~")
+        clean_ref = quote(ref, safe="/-_.~")
+        return f"{self.server_url}/{self.repository}/blob/{clean_ref}/{clean_path}"
+
+    def commit_url(self, sha: str) -> str:
+        """Builds a clickable GitHub commit URL."""
+        return f"{self.server_url}/{self.repository}/commit/{sha}"
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -195,7 +207,7 @@ class GitHubClient:
                 ext = Path(parsed.path).suffix.lower() or ".png"
                 if ext not in _ALLOWED_ATTACHMENT_EXTS:
                     ext = ".png"
-                headers: dict[str, str] = {"User-Agent": "narada-sdlc/0.1.0"}
+                headers: dict[str, str] = {"User-Agent": "narada-sdlc/0.2.0"}
                 # Never forward GITHUB_TOKEN to non-GitHub hosts.
                 if self.token and parsed.hostname in _GITHUB_AUTH_HOSTS:
                     headers["Authorization"] = f"Bearer {self.token}"
@@ -203,7 +215,9 @@ class GitHubClient:
                     resp = await dl.get(url, headers=headers)
                     resp.raise_for_status()
                     if len(resp.content) > _MAX_ATTACHMENT_BYTES:
-                        logger.warning("Skipping oversized attachment (%d bytes): %s", len(resp.content), url)
+                        logger.warning(
+                            "Skipping oversized attachment (%d bytes): %s", len(resp.content), url
+                        )
                         continue
                     out_path = dest_dir / f"attachment_{idx}{ext}"
                     out_path.write_bytes(resp.content)
@@ -215,6 +229,14 @@ class GitHubClient:
     async def post_issue_comment(self, issue_number: int, body: str) -> dict[str, Any]:
         resp = await self._client.post(
             f"/repos/{self.repository}/issues/{issue_number}/comments",
+            json={"body": body},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+    async def update_issue_comment(self, comment_id: int, body: str) -> dict[str, Any]:
+        resp = await self._client.patch(
+            f"/repos/{self.repository}/issues/comments/{comment_id}",
             json={"body": body},
         )
         resp.raise_for_status()

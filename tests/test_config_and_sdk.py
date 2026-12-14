@@ -1,4 +1,4 @@
-"""Tests for NaradaConfig, repo overrides, skills discovery, and real Antigravity SDK configs."""
+"""Tests for NaradaConfig, model pinning, cross-review config, skills, and real SDK configs."""
 
 from __future__ import annotations
 
@@ -7,11 +7,26 @@ from pathlib import Path
 import pytest
 from google.antigravity import LocalAgentConfig, types
 
-from narada.config import GateMode, MergeMethod, NaradaConfig, PipelinePhase, resolve_narada_root
+from narada.config import (
+    DEFAULT_STAGE_MODELS,
+    CrossReviewMode,
+    CrossReviewProvider,
+    GateMode,
+    MergeMethod,
+    NaradaConfig,
+    PipelinePhase,
+    resolve_narada_root,
+)
 from narada.guardrails import AuditLogger
-from narada.schemas import BlueprintOutput, QaReportOutput, SecurityReviewOutput
+from narada.schemas import (
+    BlueprintOutput,
+    QaReportOutput,
+    SecurityReviewOutput,
+    SpecialistReviewOutput,
+)
 from narada.subagents import (
     SPECIALIST_AGENT_NAMES,
+    build_specialist_agent_config,
     build_stage_agent_config,
     is_os_sandbox_blocked_by_apparmor,
     list_available_skills,
@@ -47,9 +62,55 @@ def test_bundled_skills_and_specialists_exist() -> None:
     assert [s.name for s in specialists] == list(SPECIALIST_AGENT_NAMES)
     for spec in specialists:
         assert isinstance(spec, types.SubagentConfig)
+        assert spec.model == "gemini-4-neon"
         assert spec.capabilities is not None
         assert types.BuiltinTools.CREATE_FILE not in (spec.capabilities.enabled_tools or [])
         assert types.BuiltinTools.RUN_COMMAND not in (spec.capabilities.enabled_tools or [])
+
+
+def test_pinned_model_roster_and_override_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for env_key in (
+        "NARADA_MODEL",
+        "NARADA_MODEL_REPO_ARCHITECT",
+        "NARADA_MODEL_REQUIREMENTS",
+        "NARADA_MODEL_PRD_VALIDATOR",
+        "NARADA_MODEL_SPECIALIST",
+        "NARADA_MODEL_SECURITY_ANALYST",
+        "NARADA_MODEL_ARCHITECT",
+        "NARADA_MODEL_BUILDER",
+        "NARADA_MODEL_QA",
+        "NARADA_MODEL_SECURITY",
+        "NARADA_MODEL_RELEASE",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    cfg = NaradaConfig.from_env(issue_number=5, repository="org/app", target_repo_path=tmp_path)
+    resolved = cfg.models.as_resolved_map()
+    assert resolved["repo_architect"] == "gemini-4-carbon"
+    assert resolved["requirements_analyst"] == "gemini-4-carbon"
+    assert resolved["prd_validator"] == "gemini-4-carbon"
+    assert resolved["system_architect"] == "gemini-4-carbon"
+    assert resolved["feature_builder"] == "gemini-4-neon"
+    assert resolved["blackbox_qa"] == "gemini-4-hydrogen"
+    assert resolved["sec_reviewer"] == "gemini-4-carbon"
+    assert resolved["release_integrator"] == "gemini-4-neon"
+    for spec_name in SPECIALIST_AGENT_NAMES:
+        assert cfg.models.resolve(spec_name) == "gemini-4-neon"
+    assert set(DEFAULT_STAGE_MODELS) - {"specialist"} == set(resolved)
+
+    # Global override beats curated default, per-stage & per-specialist beat global override
+    monkeypatch.setenv("NARADA_MODEL", "gemini-4-hydrogen")
+    monkeypatch.setenv("NARADA_MODEL_SPECIALIST", "gemini-4-carbon")
+    monkeypatch.setenv("NARADA_MODEL_SECURITY_ANALYST", "gemini-4-neon")
+    monkeypatch.setenv("NARADA_MODEL_BUILDER", "gemini-4-carbon")
+    cfg2 = NaradaConfig.from_env(issue_number=5, repository="org/app", target_repo_path=tmp_path)
+    assert cfg2.models.resolve("repo_architect") == "gemini-4-hydrogen"
+    assert cfg2.models.resolve("qa-analyst") == "gemini-4-carbon"
+    assert cfg2.models.resolve("security-analyst") == "gemini-4-neon"
+    assert cfg2.models.resolve("feature_builder") == "gemini-4-carbon"
 
 
 def test_repo_overrides_merged_from_narada_yml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -57,11 +118,25 @@ def test_repo_overrides_merged_from_narada_yml(tmp_path: Path, monkeypatch: pyte
         "frozen_paths:\n  - ledger/\n  - billing/\n"
         "test_commands:\n  - pytest -q\n"
         "merge_method: rebase\n"
-        "extra_instructions: Keep functions small.\n",
+        "extra_instructions: Keep functions small.\n"
+        "cross_review_mode: required\n"
+        "cross_review_provider: vertex_openapi\n"
+        "sec_cross_model: deepseek-ai/deepseek-v4.1-flash-maas\n"
+        "release_cross_model: qwen/qwen3-coder-480b-a35b-instruct-maas\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("NARADA_FROZEN_PATHS", "billing/,secrets-config/")
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    for k in (
+        "NARADA_CROSS_REVIEW_MODE",
+        "NARADA_CROSS_REVIEW_PROVIDER",
+        "NARADA_CROSS_REVIEW_MODEL",
+        "NARADA_SEC_CROSS_MODEL",
+        "NARADA_RELEASE_CROSS_MODEL",
+        "NARADA_CROSS_REVIEW_LOCATION",
+    ):
+        monkeypatch.delenv(k, raising=False)
+
     cfg = NaradaConfig.from_env(
         issue_number=7,
         repository="org/app",
@@ -73,6 +148,11 @@ def test_repo_overrides_merged_from_narada_yml(tmp_path: Path, monkeypatch: pyte
     assert "Keep functions small." in cfg.extra_instructions
     assert cfg.gate_mode == GateMode.AUTONOMOUS
     assert cfg.phase == PipelinePhase.ALL
+    assert cfg.cross_review.mode == CrossReviewMode.REQUIRED
+    assert cfg.cross_review.provider == CrossReviewProvider.VERTEX_OPENAPI
+    assert cfg.cross_review.location == "us-central1"
+    assert cfg.cross_review.sec_model == "deepseek-ai/deepseek-v4.1-flash-maas"
+    assert cfg.cross_review.release_model == "qwen/qwen3-coder-480b-a35b-instruct-maas"
 
 
 def test_auth_modes_gemini_and_vertex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -126,7 +206,7 @@ def test_auth_modes_gemini_and_vertex(tmp_path: Path, monkeypatch: pytest.Monkey
 def test_real_sdk_local_agent_configs_validate_all_stages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Validates every stage config against live google-antigravity Pydantic validators."""
+    """Validates every stage & specialist config against live google-antigravity Pydantic validators."""
     monkeypatch.setattr("narada.subagents.is_os_sandbox_blocked_by_apparmor", lambda: False)
     cfg = NaradaConfig(
         issue_number=12,
@@ -138,10 +218,25 @@ def test_real_sdk_local_agent_configs_validate_all_stages(
     audit = AuditLogger(tmp_path / ".narada-runtime" / "audit-log.jsonl")
     specialists = load_specialist_subagents(cfg)
 
-    # Step 02B prd-validator with 5 subagents
-    prd_val_cfg = build_stage_agent_config(
+    # Step 02B isolated Neon specialist config
+    spec_cfg, spec_model = build_specialist_agent_config(
+        config=cfg,
+        specialist_name="security-analyst",
+        workspace_dir=tmp_path,
+        audit_logger=audit,
+        response_schema=SpecialistReviewOutput,
+    )
+    assert isinstance(spec_cfg, LocalAgentConfig)
+    assert spec_model == "gemini-4-neon"
+    assert spec_cfg.model == "gemini-4-neon"
+    assert types.BuiltinTools.CREATE_FILE not in (spec_cfg.capabilities.enabled_tools or [])
+    assert types.BuiltinTools.RUN_COMMAND not in (spec_cfg.capabilities.enabled_tools or [])
+
+    # Step 02B prd-validator synthesizer
+    prd_val_cfg, prd_val_model = build_stage_agent_config(
         config=cfg,
         stage="prd_validator",
+        model_key="prd_validator",
         skill_name="prd-validator",
         workspace_dir=tmp_path,
         system_instructions="Validate PRD.",
@@ -149,41 +244,62 @@ def test_real_sdk_local_agent_configs_validate_all_stages(
         subagents=specialists,
     )
     assert isinstance(prd_val_cfg, LocalAgentConfig)
+    assert prd_val_model == "gemini-4-carbon"
     assert len(prd_val_cfg.subagents) == 5
     assert prd_val_cfg.capabilities.enable_subagents is True
     assert prd_val_cfg.capabilities.max_subagent_depth == 2
     assert prd_val_cfg.workspaces == [str(tmp_path.resolve())]
 
     # Step 02C system-architect with BlueprintOutput response_schema
-    arch_cfg = build_stage_agent_config(
+    arch_cfg, arch_model = build_stage_agent_config(
         config=cfg,
         stage="system_architect",
+        model_key="system_architect",
         skill_name="system-architect",
         workspace_dir=tmp_path,
         system_instructions="Design architecture.",
         audit_logger=audit,
         response_schema=BlueprintOutput,
     )
+    assert arch_model == "gemini-4-carbon"
     assert arch_cfg.response_schema is not None
     assert arch_cfg.capabilities.run_command_config is not None
     assert arch_cfg.capabilities.run_command_config.enable_sandbox is True
 
-    # Step 04 zero-context blackbox-qa
-    qa_cfg = build_stage_agent_config(
+    # Step 03 dynamic worktree stage ID resolves via model_key="feature_builder"
+    cfg_builder_override = cfg.model_copy(
+        update={"models": cfg.models.model_copy(update={"feature_builder": "gemini-4-carbon"})}
+    )
+    _, builder_model = build_stage_agent_config(
+        config=cfg_builder_override,
+        stage="feature_builder_ledger-payees",
+        model_key="feature_builder",
+        skill_name="feature-builder",
+        workspace_dir=tmp_path,
+        system_instructions="Build workstream.",
+        audit_logger=audit,
+    )
+    assert builder_model == "gemini-4-carbon"
+
+    # Step 04 zero-context blackbox-qa pinned to gemini-4-hydrogen
+    qa_cfg, qa_model = build_stage_agent_config(
         config=cfg,
-        stage="blackbox_qa",
+        stage="blackbox_qa_attempt_1",
+        model_key="blackbox_qa",
         skill_name="blackbox-qa",
         workspace_dir=tmp_path,
         system_instructions="Inspect independently.",
         audit_logger=audit,
         response_schema=QaReportOutput,
     )
+    assert qa_model == "gemini-4-hydrogen"
     assert qa_cfg.app_data_dir != arch_cfg.app_data_dir
 
-    # Step 05 zero-context read-only sec-reviewer
-    sec_cfg = build_stage_agent_config(
+    # Step 05 zero-context read-only sec-reviewer pinned to gemini-4-carbon
+    sec_cfg, sec_model = build_stage_agent_config(
         config=cfg,
-        stage="sec_reviewer",
+        stage="sec_reviewer_primary",
+        model_key="sec_reviewer",
         skill_name="sec-reviewer",
         workspace_dir=tmp_path,
         system_instructions="Audit diff.",
@@ -191,6 +307,7 @@ def test_real_sdk_local_agent_configs_validate_all_stages(
         response_schema=SecurityReviewOutput,
         read_only=True,
     )
+    assert sec_model == "gemini-4-carbon"
     assert types.BuiltinTools.CREATE_FILE not in (sec_cfg.capabilities.enabled_tools or [])
     assert types.BuiltinTools.EDIT_FILE not in (sec_cfg.capabilities.enabled_tools or [])
     assert sec_cfg.app_data_dir != qa_cfg.app_data_dir
@@ -223,7 +340,7 @@ def test_apparmor_sandbox_detection_and_auto_fallback(
     )
     audit = AuditLogger(tmp_path / ".narada-runtime" / "audit-log.jsonl")
     with caplog.at_level("WARNING"):
-        stage_cfg = build_stage_agent_config(
+        stage_cfg, _ = build_stage_agent_config(
             config=cfg,
             stage="repo_architect",
             skill_name="repo-architect",

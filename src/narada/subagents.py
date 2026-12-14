@@ -56,10 +56,19 @@ def parse_markdown_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
     return {}, text.strip()
 
 
+def load_specialist_persona(config: NaradaConfig, specialist_name: str) -> tuple[str, str]:
+    """Reads a specialist markdown persona file and returns `(description, instructions)`."""
+    md_path = config.agents_dir / f"{specialist_name}.md"
+    if not md_path.is_file():
+        raise FileNotFoundError(f"Specialist sub-agent definition missing: {md_path}")
+    meta, body = parse_markdown_frontmatter(md_path)
+    description = str(meta.get("description") or f"Specialist reviewer: {specialist_name}")
+    return description, body
+
+
 def load_specialist_subagents(config: NaradaConfig) -> list[types.SubagentConfig]:
-    """Loads the 5 read-only specialist PRD review sub-agents as SDK SubagentConfigs."""
+    """Loads the 5 read-only specialist PRD review sub-agents as SDK SubagentConfigs (pinned to Neon)."""
     subagents: list[types.SubagentConfig] = []
-    specialist_model = config.models.resolve("specialist")
 
     read_only_tools = [
         types.BuiltinTools.VIEW_FILE,
@@ -70,11 +79,8 @@ def load_specialist_subagents(config: NaradaConfig) -> list[types.SubagentConfig
     ]
 
     for name in SPECIALIST_AGENT_NAMES:
-        md_path = config.agents_dir / f"{name}.md"
-        if not md_path.is_file():
-            raise FileNotFoundError(f"Specialist sub-agent definition missing: {md_path}")
-        meta, body = parse_markdown_frontmatter(md_path)
-        description = str(meta.get("description") or f"Specialist reviewer: {name}")
+        description, body = load_specialist_persona(config, name)
+        specialist_model = config.models.resolve(name)
         subagents.append(
             types.SubagentConfig(
                 name=name,
@@ -108,6 +114,70 @@ def list_available_skills(skills_dir: Path) -> list[dict[str, str]]:
     return discovered
 
 
+def build_specialist_agent_config(
+    *,
+    config: NaradaConfig,
+    specialist_name: str,
+    workspace_dir: Path,
+    audit_logger: AuditLogger,
+    response_schema: type[pydantic.BaseModel],
+) -> tuple[LocalAgentConfig, str]:
+    """Constructs a read-only isolated LocalAgentConfig for a Step 02B specialist sub-agent.
+
+    Each specialist defaults to `gemini-4-neon` via `config.models.resolve(specialist_name)`
+    and runs in its own zero-contamination app_data_dir.
+    """
+    _, persona_body = load_specialist_persona(config, specialist_name)
+    resolved_model = config.models.resolve(specialist_name)
+    stage_slug = f"specialist_{specialist_name.replace('-', '_')}"
+
+    app_data_dir = (config.runtime_dir / "app_data" / stage_slug).resolve()
+    app_data_dir.mkdir(parents=True, exist_ok=True)
+    save_dir = (config.runtime_dir / "sessions" / stage_slug).resolve()
+    save_dir.mkdir(parents=True, exist_ok=True)
+
+    caps = types.CapabilitiesConfig(
+        agent_behavior=types.AgentBehavior.AUTONOMOUS,
+        enable_subagents=False,
+        enabled_tools=[
+            types.BuiltinTools.VIEW_FILE,
+            types.BuiltinTools.LIST_DIR,
+            types.BuiltinTools.SEARCH_DIR,
+            types.BuiltinTools.FIND_FILE,
+            types.BuiltinTools.FINISH,
+        ],
+    )
+
+    cfg = LocalAgentConfig(
+        model=resolved_model,
+        system_instructions=persona_body,
+        workspaces=[str(workspace_dir.resolve())],
+        capabilities=caps,
+        policies=build_stage_policies(workspace_dir, config.frozen_paths, read_only=True),
+        hooks=audit_logger.hooks_for_stage(stage_slug, workspace_dir, config.frozen_paths),
+        app_data_dir=str(app_data_dir),
+        save_dir=str(save_dir),
+        response_schema=response_schema,
+        budget_config=types.BudgetConfig(
+            max_model_calls=min(config.max_model_calls_per_stage, 30),
+            max_tool_calls=min(config.max_tool_calls_per_stage, 60),
+        ),
+        compaction_config=types.CompactionConfig(
+            token_threshold=config.compaction_token_threshold,
+        ),
+        retry_config=types.RetryConfig(
+            api_retry=types.ModelAPIRetryConfig(
+                max_retries=5,
+                initial_sleep_duration_ms=2000,
+                exponential_multiplier=2.0,
+            ),
+            model_output_retry=types.ModelOutputRetryConfig(max_retries=3),
+        ),
+        **config.build_sdk_auth_kwargs(),
+    )
+    return cfg, resolved_model
+
+
 def build_stage_agent_config(
     *,
     config: NaradaConfig,
@@ -116,15 +186,17 @@ def build_stage_agent_config(
     workspace_dir: Path,
     system_instructions: str,
     audit_logger: AuditLogger,
+    model_key: str | None = None,
+    model_override: str | None = None,
     response_schema: type[pydantic.BaseModel] | None = None,
     read_only: bool = False,
     allow_shell: bool = True,
     subagents: list[types.SubagentConfig] | None = None,
-) -> LocalAgentConfig:
-    """Constructs a hardened LocalAgentConfig for one Narada SDLC stage.
+) -> tuple[LocalAgentConfig, str]:
+    """Constructs a hardened LocalAgentConfig for one Narada SDLC stage and returns `(cfg, model)`.
 
-    Each call produces an independent configuration with its own isolated `app_data_dir`,
-    workspace confinement, Layer-1 deterministic guardrails, token compaction, and budget caps.
+    `model_key` decouples the logical stage model pin (e.g. `feature_builder` or `blackbox_qa`)
+    from dynamic runtime stage IDs (e.g. `feature_builder_ledger-payees` or `blackbox_qa_attempt_2`).
     """
     skill_path = config.skills_dir / skill_name
     if not (skill_path / "SKILL.md").is_file():
@@ -205,8 +277,10 @@ def build_stage_agent_config(
     )
 
     full_instructions = f"{system_instructions}{frozen_block}{extra_block}"
+    resolved_model = model_override or config.models.resolve(model_key or stage)
 
     kwargs: dict[str, Any] = {
+        "model": resolved_model,
         "system_instructions": full_instructions,
         "workspaces": [str(workspace_dir.resolve())],
         "skills_paths": [str(skill_path.resolve())],
@@ -239,8 +313,4 @@ def build_stage_agent_config(
         **config.build_sdk_auth_kwargs(),
     }
 
-    stage_model = config.models.resolve(stage)
-    if stage_model:
-        kwargs["model"] = stage_model
-
-    return LocalAgentConfig(**kwargs)
+    return LocalAgentConfig(**kwargs), resolved_model

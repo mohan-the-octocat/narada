@@ -29,10 +29,32 @@ class PrdOutput(pydantic.BaseModel):
     artifact_path: str
 
 
+class SpecialistFinding(pydantic.BaseModel):
+    """Single PRD critique item emitted by a Step 02B specialist sub-agent."""
+
+    severity: Literal["Blocker", "Major", "Minor"]
+    section: str = ""
+    summary: str
+    mitigation: str = ""
+
+
+class SpecialistReviewOutput(pydantic.BaseModel):
+    """Step 02B output from one of the 5 parallel Neon specialist sub-agents."""
+
+    agent_name: str
+    job_summary: str
+    blockers: list[SpecialistFinding] = pydantic.Field(default_factory=list)
+    majors: list[SpecialistFinding] = pydantic.Field(default_factory=list)
+    minors: list[SpecialistFinding] = pydantic.Field(default_factory=list)
+    open_questions: list[str] = pydantic.Field(default_factory=list)
+    markdown_report: str = ""
+
+
 class PrdValidationOutput(pydantic.BaseModel):
-    """Step 02B output from prd-validator across 5 specialist sub-agents."""
+    """Step 02B synthesis output from prd-validator across the 5 specialist sub-agents."""
 
     status: Literal["Validated", "Blocked"] = "Validated"
+    summary: str = ""
     blockers_resolved: list[str] = pydantic.Field(default_factory=list)
     majors_resolved: list[str] = pydantic.Field(default_factory=list)
     remaining_gate1_questions: list[str] = pydantic.Field(default_factory=list)
@@ -99,13 +121,45 @@ class SecurityFinding(pydantic.BaseModel):
 
 
 class SecurityReviewOutput(pydantic.BaseModel):
-    """Step 05 output from zero-context read-only sec-reviewer."""
+    """Step 05 output from zero-context read-only sec-reviewer (1P or GEAP cross-family)."""
 
     verdict: Literal["PASS", "ESCALATE"]
     test_tampering_detected: bool = False
     summary: str
     findings: list[SecurityFinding] = pydantic.Field(default_factory=list)
+    artifact_path: str = ""
+
+
+class ReleaseAuditRisk(pydantic.BaseModel):
+    """Single release-readiness or spec-drift risk surfaced during Step 06 audit."""
+
+    severity: Literal["Critical", "High", "Medium", "Low"]
+    area: str
+    description: str
+    recommendation: str
+
+
+class ReleaseAuditOutput(pydantic.BaseModel):
+    """Step 06 concurrent cross-family release readiness audit (GEAP Model Garden)."""
+
+    verdict: Literal["APPROVE", "BLOCK"]
+    summary: str
+    spec_drift_items: list[str] = pydantic.Field(default_factory=list)
+    risks: list[ReleaseAuditRisk] = pydantic.Field(default_factory=list)
+    compounding_suggestions: list[str] = pydantic.Field(default_factory=list)
+    artifact_path: str = ""
+
+
+class ReviewPanelEntry(pydantic.BaseModel):
+    """Metadata for one reviewer in a dual concurrent review panel (Step 05 or Step 06)."""
+
+    reviewer_name: str
+    model: str
+    provider: str
+    verdict: str
+    summary: str
     artifact_path: str
+    fallback_note: str = ""
 
 
 class WalkthroughOutput(pydantic.BaseModel):
@@ -119,9 +173,11 @@ class WalkthroughOutput(pydantic.BaseModel):
 
 
 class StageUsage(pydantic.BaseModel):
-    """Token consumption recorded for a single SDK agent session."""
+    """Token consumption and model metadata recorded for a single agent or reviewer run."""
 
     stage: str
+    model: str = ""
+    provider: str = "antigravity-sdk"
     prompt_tokens: int = 0
     cached_tokens: int = 0
     candidate_tokens: int = 0
@@ -140,6 +196,7 @@ class PipelineRunSummary(pydantic.BaseModel):
         "awaiting_blueprint_approval",
         "qa_failed",
         "security_escalated",
+        "release_blocked",
         "awaiting_merge_approval",
         "merged",
     ]
@@ -147,8 +204,10 @@ class PipelineRunSummary(pydantic.BaseModel):
     pr_url: str | None = None
     qa_verdict: str = "NOT_RUN"
     sec_verdict: str = "NOT_RUN"
+    release_audit_verdict: str = "NOT_RUN"
     merged: bool = False
     artifact_dir: str = ""
     blocked_tool_calls: int = 0
+    tracker_comment_id: int | None = None
     stage_usages: list[StageUsage] = pydantic.Field(default_factory=list)
     notes: str = ""

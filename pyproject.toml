@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "narada-sdlc"
-version = "0.1.1"
+version = "0.2.0"
 description = "Narada — Autonomous 6-Step Software Factory SDLC Agent built on the Google Antigravity SDK for GitHub Actions"
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -13,6 +13,7 @@ authors = [{ name = "Mohan Sridharan" }]
 keywords = ["antigravity", "gemini", "sdlc", "github-actions", "agents", "software-factory"]
 dependencies = [
     "google-antigravity>=0.1.24",
+    "google-auth>=2.29.0",
     "httpx>=0.27.0",
     "pydantic>=2.7.0",
     "pyyaml>=6.0.1",

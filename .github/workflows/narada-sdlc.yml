@@ -8,7 +8,7 @@ on:
         required: true
         type: number
       gate_mode:
-        description: "'autonomous' (single job, auto-merge) or 'gated' (multi-job with GitHub Environment approval gates)."
+        description: "'autonomous' (single job) or 'gated' (multi-job with GitHub Environment approval gates)."
         required: false
         type: string
         default: "autonomous"
@@ -18,7 +18,7 @@ on:
         type: string
         default: "all"
       auto_merge:
-        description: "Auto-merge PR when QA & InfoSec pass (autonomous mode)."
+        description: "Auto-merge PR when QA, Dual Security, and Release Audit pass (autonomous mode)."
         required: false
         type: boolean
         default: true
@@ -38,12 +38,12 @@ on:
         type: string
         default: ""
       use_vertex:
-        description: "Authenticate via Vertex AI instead of Gemini Developer API."
+        description: "Authenticate 1P Antigravity SDK stages via Vertex AI instead of Gemini Developer API."
         required: false
         type: boolean
         default: false
       vertex_project:
-        description: "GCP project ID for Vertex AI Standard Mode."
+        description: "GCP project ID for Vertex AI / GEAP Model Garden."
         required: false
         type: string
         default: ""
@@ -52,26 +52,46 @@ on:
         required: false
         type: string
         default: ""
+      cross_review_mode:
+        description: "Dual cross-family review mode: auto, required, or disabled."
+        required: false
+        type: string
+        default: "auto"
+      cross_review_provider:
+        description: "GEAP Model Garden transport: vertex_anthropic or vertex_openapi."
+        required: false
+        type: string
+        default: "vertex_anthropic"
+      cross_review_location:
+        description: "GEAP Model Garden location (e.g. global or us-central1)."
+        required: false
+        type: string
+        default: ""
+      sec_cross_model:
+        description: "Non-1P GEAP Model Garden model for Step 05 Reviewer 2."
+        required: false
+        type: string
+        default: "claude-opus-5-5"
+      release_cross_model:
+        description: "Non-1P GEAP Model Garden model for Step 06 Reviewer 2."
+        required: false
+        type: string
+        default: "claude-opus-5-5"
       model:
-        description: "Optional default model override."
+        description: "Optional global model override (leave blank for curated Gemini 4 pins)."
         required: false
         type: string
         default: ""
       gate1_environment:
-        description: "GitHub Environment name guarding Human Gate #1 (Blueprint -> Build) when gate_mode=gated."
+        description: "GitHub Environment name guarding Human Gate #1 when gate_mode=gated."
         required: false
         type: string
         default: "narada-gate-1"
       gate3_environment:
-        description: "GitHub Environment name guarding Human Gate #3 (Final Merge) when gate_mode=gated."
+        description: "GitHub Environment name guarding Human Gate #3 when gate_mode=gated."
         required: false
         type: string
         default: "narada-gate-3"
-      narada_ref:
-        description: "Git ref of mohan-the-octocat/narada to execute."
-        required: false
-        type: string
-        default: "v1"
     secrets:
       GEMINI_API_KEY:
         required: false
@@ -80,6 +100,8 @@ on:
       GCP_WORKLOAD_IDENTITY_PROVIDER:
         required: false
       GCP_SERVICE_ACCOUNT:
+        required: false
+      GCP_SA_KEY:
         required: false
 
 permissions:
@@ -93,7 +115,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Mode A: Autonomous end-to-end (Steps 01 -> 06 + auto-merge if QA & InfoSec pass)
+  # Mode A: Autonomous end-to-end (Steps 01 -> 06 + dual cross-family audits)
   autonomous:
     if: ${{ inputs.gate_mode == 'autonomous' }}
     runs-on: ubuntu-latest
@@ -104,24 +126,26 @@ jobs:
           fetch-depth: 0
           token: ${{ github.token }}
 
-      - name: Check Vertex WIF configuration
-        id: check-wif
+      - name: Check GCP auth secrets (WIF or SA key)
+        id: check-gcp
         shell: bash
         env:
           WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          SA_KEY: ${{ secrets.GCP_SA_KEY }}
         run: |
-          if [ -n "${WIF_PROVIDER}" ]; then
+          if [ -n "${WIF_PROVIDER}" ] || [ -n "${SA_KEY}" ]; then
             echo "enabled=true" >> "${GITHUB_OUTPUT}"
           else
             echo "enabled=false" >> "${GITHUB_OUTPUT}"
           fi
 
-      - name: Authenticate to Google Cloud (Vertex WIF, optional)
-        if: ${{ inputs.use_vertex && steps.check-wif.outputs.enabled == 'true' }}
+      - name: Authenticate to Google Cloud (WIF or SA Key for GEAP Model Garden)
+        if: ${{ steps.check-gcp.outputs.enabled == 'true' }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
 
       - name: Run Narada Software Factory (Autonomous)
         uses: mohan-the-octocat/narada@v1
@@ -133,6 +157,11 @@ jobs:
           vertex-project: ${{ inputs.vertex_project }}
           vertex-location: ${{ inputs.vertex_location }}
           vertex-api-key: ${{ secrets.VERTEX_API_KEY }}
+          cross-review-mode: ${{ inputs.cross_review_mode }}
+          cross-review-provider: ${{ inputs.cross_review_provider }}
+          cross-review-location: ${{ inputs.cross_review_location }}
+          sec-cross-model: ${{ inputs.sec_cross_model }}
+          release-cross-model: ${{ inputs.release_cross_model }}
           gate-mode: autonomous
           phase: ${{ inputs.phase }}
           auto-merge: ${{ inputs.auto_merge }}
@@ -154,26 +183,28 @@ jobs:
           fetch-depth: 0
           token: ${{ github.token }}
 
-      - name: Check Vertex WIF configuration
-        id: check-wif
+      - name: Check GCP auth secrets (WIF or SA key)
+        id: check-gcp
         shell: bash
         env:
           WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          SA_KEY: ${{ secrets.GCP_SA_KEY }}
         run: |
-          if [ -n "${WIF_PROVIDER}" ]; then
+          if [ -n "${WIF_PROVIDER}" ] || [ -n "${SA_KEY}" ]; then
             echo "enabled=true" >> "${GITHUB_OUTPUT}"
           else
             echo "enabled=false" >> "${GITHUB_OUTPUT}"
           fi
 
-      - name: Authenticate to Google Cloud (Vertex WIF, optional)
-        if: ${{ inputs.use_vertex && steps.check-wif.outputs.enabled == 'true' }}
+      - name: Authenticate to Google Cloud (WIF or SA Key)
+        if: ${{ steps.check-gcp.outputs.enabled == 'true' }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
 
-      - name: Steps 01-02C — Blueprint & 5-Specialist PRD Validation
+      - name: Steps 01-02C — Blueprint & 5-Specialist Neon PRD Validation
         id: bp
         uses: mohan-the-octocat/narada@v1
         with:
@@ -201,26 +232,28 @@ jobs:
           fetch-depth: 0
           token: ${{ github.token }}
 
-      - name: Check Vertex WIF configuration
-        id: check-wif
+      - name: Check GCP auth secrets (WIF or SA key)
+        id: check-gcp
         shell: bash
         env:
           WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          SA_KEY: ${{ secrets.GCP_SA_KEY }}
         run: |
-          if [ -n "${WIF_PROVIDER}" ]; then
+          if [ -n "${WIF_PROVIDER}" ] || [ -n "${SA_KEY}" ]; then
             echo "enabled=true" >> "${GITHUB_OUTPUT}"
           else
             echo "enabled=false" >> "${GITHUB_OUTPUT}"
           fi
 
-      - name: Authenticate to Google Cloud (Vertex WIF, optional)
-        if: ${{ inputs.use_vertex && steps.check-wif.outputs.enabled == 'true' }}
+      - name: Authenticate to Google Cloud (WIF or SA Key for GEAP Model Garden)
+        if: ${{ steps.check-gcp.outputs.enabled == 'true' }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
 
-      - name: Steps 03-06 — Parallel Build, Zero-Context QA, InfoSec & Walkthrough
+      - name: Steps 03-06 — Parallel Build, Zero-Context QA, Dual InfoSec & Dual Release Audit
         uses: mohan-the-octocat/narada@v1
         with:
           issue-number: ${{ inputs.issue_number }}
@@ -230,6 +263,11 @@ jobs:
           vertex-project: ${{ inputs.vertex_project }}
           vertex-location: ${{ inputs.vertex_location }}
           vertex-api-key: ${{ secrets.VERTEX_API_KEY }}
+          cross-review-mode: ${{ inputs.cross_review_mode }}
+          cross-review-provider: ${{ inputs.cross_review_provider }}
+          cross-review-location: ${{ inputs.cross_review_location }}
+          sec-cross-model: ${{ inputs.sec_cross_model }}
+          release-cross-model: ${{ inputs.release_cross_model }}
           gate-mode: gated
           phase: implement
           auto-merge: "false"

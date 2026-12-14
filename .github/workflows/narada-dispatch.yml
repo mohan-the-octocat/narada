@@ -26,16 +26,17 @@ jobs:
           APP_ID: ${{ vars.NARADA_APP_ID }}
           APP_KEY: ${{ secrets.NARADA_APP_PRIVATE_KEY }}
           WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          SA_KEY: ${{ secrets.GCP_SA_KEY }}
         run: |
           if [ -n "${APP_ID}" ] && [ -n "${APP_KEY}" ]; then
             echo "use_app=true" >> "${GITHUB_OUTPUT}"
           else
             echo "use_app=false" >> "${GITHUB_OUTPUT}"
           fi
-          if [ -n "${WIF_PROVIDER}" ]; then
-            echo "use_wif=true" >> "${GITHUB_OUTPUT}"
+          if [ -n "${WIF_PROVIDER}" ] || [ -n "${SA_KEY}" ]; then
+            echo "use_gcp=true" >> "${GITHUB_OUTPUT}"
           else
-            echo "use_wif=false" >> "${GITHUB_OUTPUT}"
+            echo "use_gcp=false" >> "${GITHUB_OUTPUT}"
           fi
 
       - name: Mint short-lived GitHub App token for target repo (preferred)
@@ -77,12 +78,13 @@ jobs:
           path: target-repo
           fetch-depth: 0
 
-      - name: Authenticate to Google Cloud (Vertex WIF, optional)
-        if: ${{ vars.NARADA_USE_VERTEX == 'true' && steps.check-auth.outputs.use_wif == 'true' }}
+      - name: Authenticate to Google Cloud (WIF or SA Key for Vertex / GEAP Model Garden)
+        if: ${{ steps.check-auth.outputs.use_gcp == 'true' }}
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
 
       - name: Set up uv and Python
         uses: astral-sh/setup-uv@v7
@@ -103,6 +105,11 @@ jobs:
           GOOGLE_CLOUD_PROJECT: ${{ vars.GOOGLE_CLOUD_PROJECT || '' }}
           GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION || '' }}
           VERTEX_API_KEY: ${{ secrets.VERTEX_API_KEY }}
+          NARADA_CROSS_REVIEW_MODE: ${{ vars.NARADA_CROSS_REVIEW_MODE || 'auto' }}
+          NARADA_CROSS_REVIEW_PROVIDER: ${{ vars.NARADA_CROSS_REVIEW_PROVIDER || 'vertex_anthropic' }}
+          NARADA_CROSS_REVIEW_LOCATION: ${{ vars.NARADA_CROSS_REVIEW_LOCATION || '' }}
+          NARADA_SEC_CROSS_MODEL: ${{ vars.NARADA_SEC_CROSS_MODEL || 'claude-opus-5-5' }}
+          NARADA_RELEASE_CROSS_MODEL: ${{ vars.NARADA_RELEASE_CROSS_MODEL || 'claude-opus-5-5' }}
           NARADA_GATE_MODE: ${{ github.event.client_payload.gate_mode || 'autonomous' }}
           NARADA_PHASE: ${{ github.event.client_payload.phase || 'all' }}
           NARADA_AUTO_MERGE: ${{ github.event.client_payload.auto_merge || 'true' }}

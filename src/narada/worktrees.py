@@ -74,6 +74,11 @@ class WorktreeManager:
         _, out, _ = await self._run_git("rev-parse", "--abbrev-ref", "HEAD")
         return out
 
+    async def head_sha(self, cwd: Path | None = None) -> str:
+        """Returns the current HEAD commit SHA."""
+        _, out, _ = await self._run_git("rev-parse", "HEAD", cwd=cwd)
+        return out
+
     async def ensure_integration_branch(self, integration_branch: str, base_branch: str) -> None:
         """Checks out or creates `narada/issue-<N>` cleanly from remote or base_branch."""
         await self.ensure_bot_identity()
@@ -144,8 +149,8 @@ class WorktreeManager:
         self,
         handle: WorktreeHandle,
         integration_branch: str,
-    ) -> None:
-        """Merges a completed workstream branch onto the integration branch."""
+    ) -> str:
+        """Merges a completed workstream branch onto the integration branch and returns HEAD SHA."""
         await self._run_git("checkout", integration_branch)
         await self._run_git(
             "merge",
@@ -154,6 +159,7 @@ class WorktreeManager:
             "-m",
             f"narada(#{self.issue_number}): integrate workstream {handle.slug}",
         )
+        return await self.head_sha()
 
     async def prune_worktrees(self) -> None:
         """Removes all temporary Narada worktrees and deletes their local branches."""
@@ -183,5 +189,24 @@ class WorktreeManager:
         for ref in (base_branch, f"origin/{base_branch}"):
             rc, out, _ = await self._run_git("diff", "--stat", f"{ref}...HEAD", check=False)
             if rc == 0:
+                return out
+        return ""
+
+    async def diff_text(
+        self,
+        base_branch: str,
+        *,
+        max_chars: int = 80_000,
+        exclude_artifact_dir: str | None = None,
+    ) -> str:
+        """Returns unified git diff against base_branch (truncated cleanly to max_chars)."""
+        extra_specs: list[str] = []
+        if exclude_artifact_dir:
+            extra_specs.extend(["--", ".", f":(exclude){exclude_artifact_dir}"])
+        for ref in (base_branch, f"origin/{base_branch}"):
+            rc, out, _ = await self._run_git("diff", f"{ref}...HEAD", *extra_specs, check=False)
+            if rc == 0:
+                if len(out) > max_chars:
+                    return out[:max_chars] + f"\n\n... [diff truncated at {max_chars} chars]"
                 return out
         return ""

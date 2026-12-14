@@ -1,4 +1,4 @@
-"""Unit tests for async GitHubClient REST and GraphQL operations."""
+"""Unit tests for async GitHubClient REST, GraphQL, comment patching, and URL helpers."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def test_extract_attachment_urls() -> None:
 
 
 @respx.mock
-async def test_github_client_issue_pr_and_merge() -> None:
+async def test_github_client_issue_pr_comments_and_merge() -> None:
     base = "https://api.github.com"
     respx.get(f"{base}/repos/org/demo/issues/15").mock(
         return_value=httpx.Response(
@@ -50,6 +50,12 @@ async def test_github_client_issue_pr_and_merge() -> None:
             ],
         )
     )
+    respx.post(f"{base}/repos/org/demo/issues/15/comments").mock(
+        return_value=httpx.Response(201, json={"id": 501, "body": "Initial tracker"})
+    )
+    patch_route = respx.patch(f"{base}/repos/org/demo/issues/comments/501").mock(
+        return_value=httpx.Response(200, json={"id": 501, "body": "Updated tracker"})
+    )
     respx.get(f"{base}/repos/org/demo/pulls").mock(return_value=httpx.Response(200, json=[]))
     respx.post(f"{base}/repos/org/demo/pulls").mock(
         return_value=httpx.Response(
@@ -72,12 +78,31 @@ async def test_github_client_issue_pr_and_merge() -> None:
         return_value=httpx.Response(200, json={"merged": True, "sha": "abc123"})
     )
 
-    async with GitHubClient(repository="org/demo", token="tok") as gh:
+    async with GitHubClient(
+        repository="org/demo",
+        token="tok",
+        server_url="https://github.enterprise.local/",
+    ) as gh:
+        assert (
+            gh.blob_url("deadbeef1234", "/docs/narada/issue-15/01-repo-map.md")
+            == "https://github.enterprise.local/org/demo/blob/deadbeef1234/docs/narada/issue-15/01-repo-map.md"
+        )
+        assert (
+            gh.commit_url("deadbeef1234")
+            == "https://github.enterprise.local/org/demo/commit/deadbeef1234"
+        )
+
         issue = await gh.get_issue(15)
         assert issue.number == 15
         assert len(issue.comments) == 1
         assert issue.attachment_urls == ["https://github.com/org/demo/img.png"]
         assert "100 req/min" in issue.to_markdown()
+
+        posted = await gh.post_issue_comment(15, "Initial tracker")
+        assert posted["id"] == 501
+        updated = await gh.update_issue_comment(501, "Updated tracker")
+        assert updated["id"] == 501
+        assert patch_route.called
 
         pr = await gh.create_or_update_pr(
             head_branch="narada/issue-15",

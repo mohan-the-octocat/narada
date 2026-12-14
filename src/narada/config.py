@@ -35,11 +35,57 @@ class MergeMethod(enum.StrEnum):
     REBASE = "rebase"
 
 
-class StageModels(pydantic.BaseModel):
-    """Optional per-stage Gemini model overrides.
+class CrossReviewMode(enum.StrEnum):
+    """Controls how the concurrent non-1P cross-family review handles missing GEAP credentials."""
 
-    All fields default to None so the Google Antigravity SDK uses its built-in
-    default model unless explicitly overridden by caller configuration.
+    AUTO = "auto"  # Use GEAP Model Garden if GCP project/ADC available; else distinct 1P Gemini fallback
+    REQUIRED = "required"  # Fail-closed if GEAP Model Garden reviewer cannot run
+    DISABLED = "disabled"  # Single-reviewer mode (opt-out)
+
+
+class CrossReviewProvider(enum.StrEnum):
+    """Supported GEAP / Vertex AI Model Garden transports for non-1P frontier models."""
+
+    VERTEX_ANTHROPIC = "vertex_anthropic"  # Anthropic Claude via Vertex :rawPredict (e.g. claude-opus-5-5)
+    VERTEX_OPENAPI = "vertex_openapi"  # Vertex Model Garden OpenAI-compatible MaaS (DeepSeek/Qwen/Llama/Mistral)
+
+
+# Curated Gemini 4 model pins aligned with the 6-Step Software Factory architecture.
+DEFAULT_STAGE_MODELS: dict[str, str] = {
+    "repo_architect": "gemini-4-carbon",
+    "requirements_analyst": "gemini-4-carbon",
+    "prd_validator": "gemini-4-carbon",
+    "specialist": "gemini-4-neon",
+    "security_analyst": "gemini-4-neon",
+    "compliance_analyst": "gemini-4-neon",
+    "senior_it_architect": "gemini-4-neon",
+    "ux_specialist": "gemini-4-neon",
+    "qa_analyst": "gemini-4-neon",
+    "system_architect": "gemini-4-carbon",
+    "feature_builder": "gemini-4-neon",
+    "blackbox_qa": "gemini-4-hydrogen",
+    "sec_reviewer": "gemini-4-carbon",
+    "release_integrator": "gemini-4-neon",
+}
+
+SPECIALIST_MODEL_KEYS: frozenset[str] = frozenset(
+    {
+        "security_analyst",
+        "compliance_analyst",
+        "senior_it_architect",
+        "ux_specialist",
+        "qa_analyst",
+    }
+)
+
+
+class StageModels(pydantic.BaseModel):
+    """Per-stage Gemini 4 model pins and optional overrides.
+
+    Resolution priority for `resolve(model_key)`:
+      1. Explicit per-stage override (e.g. `NARADA_MODEL_QA`, or per-specialist key -> `specialist`).
+      2. Explicit global override (`default` / `NARADA_MODEL`).
+      3. Curated default pin from `DEFAULT_STAGE_MODELS`.
     """
 
     default: str | None = None
@@ -47,18 +93,48 @@ class StageModels(pydantic.BaseModel):
     requirements_analyst: str | None = None
     prd_validator: str | None = None
     specialist: str | None = None
+    security_analyst: str | None = None
+    compliance_analyst: str | None = None
+    senior_it_architect: str | None = None
+    ux_specialist: str | None = None
+    qa_analyst: str | None = None
     system_architect: str | None = None
     feature_builder: str | None = None
     blackbox_qa: str | None = None
     sec_reviewer: str | None = None
     release_integrator: str | None = None
 
-    def resolve(self, stage: str) -> str | None:
-        """Returns the explicit model for a stage, falling back to default or None."""
-        stage_val = getattr(self, stage, None)
+    def resolve(self, model_key: str) -> str:
+        """Returns the resolved model ID for a logical stage or specialist key."""
+        normalized = model_key.replace("-", "_")
+        stage_val = getattr(self, normalized, None)
         if stage_val:
-            return stage_val
-        return self.default or None
+            return str(stage_val)
+        if normalized in SPECIALIST_MODEL_KEYS and self.specialist:
+            return str(self.specialist)
+        if self.default:
+            return str(self.default)
+        return DEFAULT_STAGE_MODELS.get(normalized, "gemini-4-hydrogen")
+
+    def as_resolved_map(self) -> dict[str, str]:
+        """Returns the effective pinned model for every stage and specialist."""
+        return {k: self.resolve(k) for k in DEFAULT_STAGE_MODELS if k != "specialist"}
+
+
+class CrossReviewConfig(pydantic.BaseModel):
+    """Configuration for dual concurrent cross-family reviews on Steps 05 & 06 via GEAP Model Garden."""
+
+    mode: CrossReviewMode = CrossReviewMode.AUTO
+    provider: CrossReviewProvider = CrossReviewProvider.VERTEX_ANTHROPIC
+    sec_model: str = "claude-opus-5-5"
+    release_model: str = "claude-opus-5-5"
+    project: str | None = None
+    location: str = "global"
+    max_diff_chars: int = pydantic.Field(default=80_000, ge=4_000)
+    timeout_seconds: float = pydantic.Field(default=180.0, gt=0)
+    max_tokens: int = pydantic.Field(default=8192, ge=512)
+    enabled_for_sec: bool = True
+    enabled_for_release: bool = True
 
 
 class RepoOverrides(pydantic.BaseModel):
@@ -69,6 +145,10 @@ class RepoOverrides(pydantic.BaseModel):
     extra_instructions: str = ""
     merge_method: MergeMethod | None = None
     artifact_dir: str | None = None
+    cross_review_mode: CrossReviewMode | None = None
+    cross_review_provider: CrossReviewProvider | None = None
+    sec_cross_model: str | None = None
+    release_cross_model: str | None = None
 
 
 def resolve_narada_root() -> Path:
@@ -122,6 +202,7 @@ class NaradaConfig(pydantic.BaseModel):
     base_branch: str | None = None
     github_token: str = ""
     github_api_url: str = "https://api.github.com"
+    github_server_url: str = "https://github.com"
 
     # Gemini / Vertex AI authentication
     gemini_api_key: str | None = None
@@ -136,6 +217,7 @@ class NaradaConfig(pydantic.BaseModel):
     auto_merge: bool = True
     merge_method: MergeMethod = MergeMethod.SQUASH
     enable_sandbox: bool = True
+    post_step_updates: bool = True
     frozen_paths: list[str] = pydantic.Field(default_factory=list)
     extra_instructions: str = ""
     test_commands_override: list[str] = pydantic.Field(default_factory=list)
@@ -143,8 +225,9 @@ class NaradaConfig(pydantic.BaseModel):
     max_qa_retries: int = pydantic.Field(default=2, ge=0, le=5)
     max_parallel_worktrees: int = pydantic.Field(default=3, ge=1, le=8)
 
-    # SDK operational budgets & compaction
+    # SDK operational budgets, model pins & cross-family review
     models: StageModels = pydantic.Field(default_factory=StageModels)
+    cross_review: CrossReviewConfig = pydantic.Field(default_factory=CrossReviewConfig)
     max_model_calls_per_stage: int = pydantic.Field(default=150, ge=5)
     max_tool_calls_per_stage: int = pydantic.Field(default=500, ge=10)
     compaction_token_threshold: int = pydantic.Field(default=120_000, ge=16_000)
@@ -275,11 +358,62 @@ class NaradaConfig(pydantic.BaseModel):
             requirements_analyst=os.environ.get("NARADA_MODEL_REQUIREMENTS") or None,
             prd_validator=os.environ.get("NARADA_MODEL_PRD_VALIDATOR") or None,
             specialist=os.environ.get("NARADA_MODEL_SPECIALIST") or None,
+            security_analyst=os.environ.get("NARADA_MODEL_SECURITY_ANALYST") or None,
+            compliance_analyst=os.environ.get("NARADA_MODEL_COMPLIANCE_ANALYST") or None,
+            senior_it_architect=os.environ.get("NARADA_MODEL_SENIOR_IT_ARCHITECT") or None,
+            ux_specialist=os.environ.get("NARADA_MODEL_UX_SPECIALIST") or None,
+            qa_analyst=os.environ.get("NARADA_MODEL_QA_ANALYST") or None,
             system_architect=os.environ.get("NARADA_MODEL_ARCHITECT") or None,
             feature_builder=os.environ.get("NARADA_MODEL_BUILDER") or None,
             blackbox_qa=os.environ.get("NARADA_MODEL_QA") or None,
             sec_reviewer=os.environ.get("NARADA_MODEL_SECURITY") or None,
             release_integrator=os.environ.get("NARADA_MODEL_RELEASE") or None,
+        )
+
+        raw_cr_mode = (
+            os.environ.get("NARADA_CROSS_REVIEW_MODE")
+            or (overrides.cross_review_mode.value if overrides.cross_review_mode else "auto")
+        ).strip().lower()
+        raw_cr_provider = (
+            os.environ.get("NARADA_CROSS_REVIEW_PROVIDER")
+            or (
+                overrides.cross_review_provider.value
+                if overrides.cross_review_provider
+                else "vertex_anthropic"
+            )
+        ).strip().lower()
+        cr_provider = CrossReviewProvider(raw_cr_provider)
+        default_cr_location = (
+            "us-central1" if cr_provider == CrossReviewProvider.VERTEX_OPENAPI else "global"
+        )
+        shared_cr_model = os.environ.get("NARADA_CROSS_REVIEW_MODEL") or None
+        sec_cr_model = (
+            os.environ.get("NARADA_SEC_CROSS_MODEL")
+            or shared_cr_model
+            or overrides.sec_cross_model
+            or "claude-opus-5-5"
+        )
+        rel_cr_model = (
+            os.environ.get("NARADA_RELEASE_CROSS_MODEL")
+            or shared_cr_model
+            or overrides.release_cross_model
+            or "claude-opus-5-5"
+        )
+        vertex_project = os.environ.get("GOOGLE_CLOUD_PROJECT") or None
+        cross_review = CrossReviewConfig(
+            mode=CrossReviewMode(raw_cr_mode),
+            provider=cr_provider,
+            sec_model=sec_cr_model,
+            release_model=rel_cr_model,
+            project=os.environ.get("NARADA_CROSS_REVIEW_PROJECT") or vertex_project,
+            location=os.environ.get("NARADA_CROSS_REVIEW_LOCATION") or default_cr_location,
+            max_diff_chars=int(os.environ.get("NARADA_CROSS_REVIEW_MAX_DIFF_CHARS", "80000")),
+            timeout_seconds=float(os.environ.get("NARADA_CROSS_REVIEW_TIMEOUT", "180")),
+            max_tokens=int(os.environ.get("NARADA_CROSS_REVIEW_MAX_TOKENS", "8192")),
+            enabled_for_sec=_parse_bool(os.environ.get("NARADA_CROSS_REVIEW_SEC"), default=True),
+            enabled_for_release=_parse_bool(
+                os.environ.get("NARADA_CROSS_REVIEW_RELEASE"), default=True
+            ),
         )
 
         return cls(
@@ -289,9 +423,10 @@ class NaradaConfig(pydantic.BaseModel):
             base_branch=base_branch or os.environ.get("NARADA_BASE_BRANCH") or None,
             github_token=os.environ.get("GITHUB_TOKEN", ""),
             github_api_url=os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/"),
+            github_server_url=os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/"),
             gemini_api_key=os.environ.get("GEMINI_API_KEY") or None,
             use_vertex=use_vertex,
-            vertex_project=os.environ.get("GOOGLE_CLOUD_PROJECT") or None,
+            vertex_project=vertex_project,
             vertex_location=os.environ.get("GOOGLE_CLOUD_LOCATION") or None,
             vertex_api_key=os.environ.get("VERTEX_API_KEY") or None,
             gate_mode=GateMode(raw_gate),
@@ -302,6 +437,9 @@ class NaradaConfig(pydantic.BaseModel):
             ),
             merge_method=MergeMethod(raw_merge),
             enable_sandbox=_parse_bool(os.environ.get("NARADA_ENABLE_SANDBOX"), default=True),
+            post_step_updates=_parse_bool(
+                os.environ.get("NARADA_POST_STEP_UPDATES"), default=True
+            ),
             frozen_paths=merged_frozen,
             extra_instructions=overrides.extra_instructions,
             test_commands_override=overrides.test_commands,
@@ -311,6 +449,7 @@ class NaradaConfig(pydantic.BaseModel):
             max_qa_retries=int(os.environ.get("NARADA_MAX_QA_RETRIES", "2")),
             max_parallel_worktrees=int(os.environ.get("NARADA_MAX_PARALLEL_WORKTREES", "3")),
             models=models,
+            cross_review=cross_review,
             max_model_calls_per_stage=int(os.environ.get("NARADA_MAX_MODEL_CALLS", "150")),
             max_tool_calls_per_stage=int(os.environ.get("NARADA_MAX_TOOL_CALLS", "500")),
             compaction_token_threshold=int(

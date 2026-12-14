@@ -1,5 +1,5 @@
 name: "Narada Software Factory SDLC"
-description: "Autonomous 6-step Software Factory SDLC agent built on the Google Antigravity SDK. Turns a GitHub Issue into PRD, 5-specialist review, Functional Spec, sandboxed code, zero-context QA, zero-trust InfoSec review, and a merged PR."
+description: "Autonomous 6-step Software Factory SDLC agent built on the Google Antigravity SDK. Turns a GitHub Issue into live step-by-step artifacts, 5-specialist Neon PRD validation, parallel sandboxed code, zero-context QA, dual cross-family GEAP Model Garden Security & Release audits, and a PR."
 author: "Mohan Sridharan"
 branding:
   icon: "cpu"
@@ -22,11 +22,11 @@ inputs:
     required: false
     default: ""
   use-vertex:
-    description: "Set to 'true' to authenticate against Vertex AI / Gemini Enterprise Agent Platform."
+    description: "Set to 'true' to authenticate 1P Antigravity SDK stages against Vertex AI / GEAP."
     required: false
     default: "false"
   vertex-project:
-    description: "GCP project ID for Vertex AI Standard Mode (ADC / Workload Identity Federation)."
+    description: "GCP project ID for Vertex AI / GEAP Model Garden (ADC / Workload Identity Federation)."
     required: false
     default: ""
   vertex-location:
@@ -46,7 +46,7 @@ inputs:
     required: false
     default: "all"
   auto-merge:
-    description: "Auto-merge the PR in autonomous mode when both QA and InfoSec pass ('true' or 'false')."
+    description: "Auto-merge the PR in autonomous mode when QA, Dual Security, and Release Audit pass ('true' or 'false')."
     required: false
     default: "true"
   merge-method:
@@ -65,6 +65,10 @@ inputs:
     description: "Enable Antigravity SDK OS-level command sandboxing for run_command ('true' or 'false')."
     required: false
     default: "true"
+  post-step-updates:
+    description: "Post live Progress Tracker and step-by-step GitHub Issue updates with commit-SHA artifact links ('true' or 'false')."
+    required: false
+    default: "true"
   max-qa-retries:
     description: "Maximum feature-builder repair loops when zero-context blackbox-qa fails."
     required: false
@@ -74,7 +78,7 @@ inputs:
     required: false
     default: "3"
   max-tool-calls:
-    description: "Maximum tool calls per stage (shared across parallel specialist sub-agents in Step 02B)."
+    description: "Maximum tool calls per stage."
     required: false
     default: "500"
   max-model-calls:
@@ -82,25 +86,57 @@ inputs:
     required: false
     default: "150"
   model:
-    description: "Optional default Gemini model override (leave blank to use Antigravity SDK default)."
+    description: "Optional global Gemini model override (leave blank to use Narada's curated per-stage Gemini 4 pins)."
+    required: false
+    default: ""
+  model-specialist:
+    description: "Optional model override for the 5 Step 02B specialist sub-agents (default: gemini-4-neon)."
     required: false
     default: ""
   model-architect:
-    description: "Optional model override for Step 02C system-architect."
+    description: "Optional model override for Step 02C system-architect (default: gemini-4-carbon)."
     required: false
     default: ""
   model-builder:
-    description: "Optional model override for Step 03 feature-builder."
+    description: "Optional model override for Step 03 feature-builder (default: gemini-4-neon)."
     required: false
     default: ""
   model-qa:
-    description: "Optional model override for Step 04 blackbox-qa."
+    description: "Optional model override for Step 04 blackbox-qa (default: gemini-4-hydrogen)."
     required: false
     default: ""
   model-security:
-    description: "Optional model override for Step 05 sec-reviewer."
+    description: "Optional model override for Step 05 Reviewer 1 sec-reviewer (default: gemini-4-carbon)."
     required: false
     default: ""
+  model-release:
+    description: "Optional model override for Step 06 Reviewer 1 release-integrator (default: gemini-4-neon)."
+    required: false
+    default: ""
+  cross-review-mode:
+    description: "Dual concurrent cross-family review mode for Steps 05 & 06: 'auto' (default), 'required' (fail-closed), or 'disabled'."
+    required: false
+    default: "auto"
+  cross-review-provider:
+    description: "GEAP Model Garden transport: 'vertex_anthropic' (default, Claude) or 'vertex_openapi' (DeepSeek/Qwen/Llama/Mistral MaaS)."
+    required: false
+    default: "vertex_anthropic"
+  cross-review-project:
+    description: "Optional GCP project ID for GEAP Model Garden cross-family reviews (defaults to vertex-project / GOOGLE_CLOUD_PROJECT)."
+    required: false
+    default: ""
+  cross-review-location:
+    description: "GEAP Model Garden location (default: 'global' for vertex_anthropic, 'us-central1' for vertex_openapi)."
+    required: false
+    default: ""
+  sec-cross-model:
+    description: "Non-1P GEAP Model Garden model for Step 05 Reviewer 2 (default: claude-opus-5-5)."
+    required: false
+    default: "claude-opus-5-5"
+  release-cross-model:
+    description: "Non-1P GEAP Model Garden model for Step 06 Reviewer 2 Release Audit (default: claude-opus-5-5)."
+    required: false
+    default: "claude-opus-5-5"
   artifact-dir:
     description: "Target-repo relative directory where SDLC artifacts are committed."
     required: false
@@ -122,7 +158,7 @@ outputs:
     description: "Integration branch created/updated by Narada."
     value: ${{ steps.narada.outputs.branch }}
   gate-status:
-    description: "Terminal status (merged, awaiting_blueprint_approval, awaiting_merge_approval, qa_failed, security_escalated, completed)."
+    description: "Terminal status (merged, awaiting_blueprint_approval, awaiting_merge_approval, qa_failed, security_escalated, release_blocked, completed)."
     value: ${{ steps.narada.outputs.gate_status }}
   pr-number:
     description: "Pull Request number created or updated by Narada."
@@ -134,8 +170,11 @@ outputs:
     description: "Step 04 zero-context blackbox-qa verdict (PASS, FAIL, NOT_RUN)."
     value: ${{ steps.narada.outputs.qa_verdict }}
   sec-verdict:
-    description: "Step 05 zero-context sec-reviewer verdict (PASS, ESCALATE, SKIPPED, NOT_RUN)."
+    description: "Step 05 dual concurrent sec-reviewer quorum verdict (PASS, ESCALATE, SKIPPED, NOT_RUN)."
     value: ${{ steps.narada.outputs.sec_verdict }}
+  release-audit-verdict:
+    description: "Step 06 concurrent cross-family release audit verdict (APPROVE, BLOCK, DISABLED, SKIPPED, NOT_RUN)."
+    value: ${{ steps.narada.outputs.release_audit_verdict }}
   merged:
     description: "'true' if Narada merged the Pull Request."
     value: ${{ steps.narada.outputs.merged }}
@@ -145,6 +184,9 @@ outputs:
   blocked-tool-calls:
     description: "Count of tool calls deterministically blocked by Layer-1 Zero-Trust guardrails."
     value: ${{ steps.narada.outputs.blocked_tool_calls }}
+  tracker-comment-id:
+    description: "GitHub Issue comment ID of the live Progress Tracker comment."
+    value: ${{ steps.narada.outputs.tracker_comment_id }}
 
 runs:
   using: "composite"
@@ -186,15 +228,24 @@ runs:
         NARADA_BASE_BRANCH: ${{ inputs.base-branch }}
         NARADA_FROZEN_PATHS: ${{ inputs.frozen-paths }}
         NARADA_ENABLE_SANDBOX: ${{ inputs.enable-sandbox }}
+        NARADA_POST_STEP_UPDATES: ${{ inputs.post-step-updates }}
         NARADA_MAX_QA_RETRIES: ${{ inputs.max-qa-retries }}
         NARADA_MAX_PARALLEL_WORKTREES: ${{ inputs.max-parallel-worktrees }}
         NARADA_MAX_TOOL_CALLS: ${{ inputs.max-tool-calls }}
         NARADA_MAX_MODEL_CALLS: ${{ inputs.max-model-calls }}
         NARADA_MODEL: ${{ inputs.model }}
+        NARADA_MODEL_SPECIALIST: ${{ inputs.model-specialist }}
         NARADA_MODEL_ARCHITECT: ${{ inputs.model-architect }}
         NARADA_MODEL_BUILDER: ${{ inputs.model-builder }}
         NARADA_MODEL_QA: ${{ inputs.model-qa }}
         NARADA_MODEL_SECURITY: ${{ inputs.model-security }}
+        NARADA_MODEL_RELEASE: ${{ inputs.model-release }}
+        NARADA_CROSS_REVIEW_MODE: ${{ inputs.cross-review-mode }}
+        NARADA_CROSS_REVIEW_PROVIDER: ${{ inputs.cross-review-provider }}
+        NARADA_CROSS_REVIEW_PROJECT: ${{ inputs.cross-review-project }}
+        NARADA_CROSS_REVIEW_LOCATION: ${{ inputs.cross-review-location }}
+        NARADA_SEC_CROSS_MODEL: ${{ inputs.sec-cross-model }}
+        NARADA_RELEASE_CROSS_MODEL: ${{ inputs.release-cross-model }}
         NARADA_ARTIFACT_DIR: ${{ inputs.artifact-dir }}
         NARADA_DRY_RUN: ${{ inputs.dry-run }}
       run: |

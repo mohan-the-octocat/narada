@@ -16,6 +16,14 @@ merge_method: squash
 # Repo-relative folder where SDLC artifacts are committed
 artifact_dir: docs/narada
 
+# Dual concurrent cross-family reviews on Steps 05 & 06 (GEAP Model Garden)
+# mode: auto | required | disabled
+cross_review_mode: auto
+# provider: vertex_anthropic (Claude) | vertex_openapi (DeepSeek/Qwen/Llama/Mistral MaaS)
+cross_review_provider: vertex_anthropic
+sec_cross_model: claude-opus-5-5
+release_cross_model: claude-opus-5-5
+
 # Additional engineering rules appended to every Narada stage prompt
 extra_instructions: |
   - Never add new runtime dependencies without justification in the Functional Spec.

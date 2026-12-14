@@ -29,9 +29,11 @@ def _write_github_outputs(summary: PipelineRunSummary) -> None:
             "pr_url": summary.pr_url or "",
             "qa_verdict": summary.qa_verdict,
             "sec_verdict": summary.sec_verdict,
+            "release_audit_verdict": summary.release_audit_verdict,
             "merged": "true" if summary.merged else "false",
             "artifact_dir": summary.artifact_dir,
             "blocked_tool_calls": str(summary.blocked_tool_calls),
+            "tracker_comment_id": str(summary.tracker_comment_id or ""),
         }
         with Path(out_file).open("a", encoding="utf-8") as fh:
             for k, v in pairs.items():
@@ -47,7 +49,8 @@ def _write_github_outputs(summary: PipelineRunSummary) -> None:
             f"| **Gate Status** | `{summary.gate_status}` |\n"
             f"| **Pull Request** | {summary.pr_url or 'N/A'} |\n"
             f"| **QA Verdict** | `{summary.qa_verdict}` |\n"
-            f"| **InfoSec Verdict** | `{summary.sec_verdict}` |\n"
+            f"| **Dual Security Verdict** | `{summary.sec_verdict}` |\n"
+            f"| **Cross-Family Release Audit** | `{summary.release_audit_verdict}` |\n"
             f"| **Merged** | `{summary.merged}` |\n"
             f"| **Layer-1 Guardrail Blocks** | `{summary.blocked_tool_calls}` |\n"
             f"| **Artifacts** | `{summary.artifact_dir}` |\n\n"
@@ -77,6 +80,7 @@ async def _cmd_run(args: argparse.Namespace) -> int:
         repository=config.repository,
         token=config.github_token,
         api_url=config.github_api_url,
+        server_url=config.github_server_url,
     ) as github:
         pipeline = NaradaPipeline(config=config, github=github, worktrees=worktrees)
         summary = await pipeline.run()
@@ -84,7 +88,7 @@ async def _cmd_run(args: argparse.Namespace) -> int:
     _write_github_outputs(summary)
     print(summary.model_dump_json(indent=2))
 
-    if summary.gate_status in ("qa_failed", "security_escalated"):
+    if summary.gate_status in ("qa_failed", "security_escalated", "release_blocked"):
         return 2
     return 0
 
@@ -122,6 +126,9 @@ def _cmd_check_config(args: argparse.Namespace) -> int:
                 "gate_mode": config.gate_mode.value,
                 "phase": config.phase.value,
                 "use_vertex": config.use_vertex,
+                "post_step_updates": config.post_step_updates,
+                "pinned_models": config.models.as_resolved_map(),
+                "cross_review": config.cross_review.model_dump(mode="json"),
                 "frozen_paths": config.frozen_paths,
             },
             indent=2,
@@ -158,7 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--auto-merge",
         type=lambda s: s.lower() in ("1", "true", "yes"),
         default=None,
-        help="Auto-merge PR when QA & InfoSec pass in autonomous mode",
+        help="Auto-merge PR when QA & Dual Reviews pass in autonomous mode",
     )
     run_p.add_argument(
         "--merge-method",

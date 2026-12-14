@@ -84,7 +84,7 @@ jobs:
           fetch-depth: 0
           token: ${{ github.token }}
 
-      # Optional: Vertex AI via Workload Identity Federation (instead of GEMINI_API_KEY)
+      # Optional: Authenticate to GCP (for Vertex AI 1P models AND/OR GEAP Model Garden cross-review)
       # - uses: google-github-actions/auth@v2
       #   with:
       #     workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
@@ -99,6 +99,12 @@ jobs:
           # use-vertex: "true"
           # vertex-project: ${{ vars.GOOGLE_CLOUD_PROJECT }}
           # vertex-location: "us-central1"
+          # Dual concurrent non-1P cross-family review (GEAP Model Garden, e.g. claude-opus-5-5):
+          # cross-review-mode: "auto" # auto | required | disabled
+          # cross-review-project: ${{ vars.GOOGLE_CLOUD_PROJECT }}
+          # cross-review-location: "global"
+          # sec-cross-model: "claude-opus-5-5"
+          # release-cross-model: "claude-opus-5-5"
           gate-mode: ${{ steps.ctx.outputs.gate_mode }}
           phase: ${{ steps.ctx.outputs.phase }}
           auto-merge: "true"
