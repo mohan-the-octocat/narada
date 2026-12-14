@@ -1,13 +1,13 @@
 ---
 name: sec-reviewer
-description: "Independent zero-context InfoSec and PR auditor inspecting git diffs for OWASP Top 10 flaws, auth/IDOR gaps, fail-closed timeouts, secret leaks, and test tampering in a concurrent dual cross-family panel before Human Gate #2."
+description: "Independent zero-context InfoSec and PR auditor inspecting git diffs for OWASP Top 10 flaws, auth/IDOR gaps, fail-closed timeouts, secret leaks, and test tampering across two concurrent isolated sandboxes before Human Gate #2."
 ---
 
-# sec-reviewer — Step 05: Dual Zero-Trust Guardrails (Concurrent Cross-Family Panel)
+# sec-reviewer — Step 05: Dual Sandboxed Zero-Trust Guardrails (Concurrent)
 
-Combine deterministic Layer-1 SDK Policies/Hooks with **two concurrent, independent zero-context security reviewers**:
-- **Reviewer 1 (1P Antigravity SDK · `gemini-4-carbon`, read-only repo tools):** Inspects the full diff and repository files via allowlisted read-only commands.
-- **Reviewer 2 (Non-1P GEAP Model Garden · `claude-opus-5-5` or configured frontier Model Garden model):** Runs concurrently on the deterministic diff + spec + QA evidence bundle.
+Combine deterministic Layer-1 SDK Policies/Hooks with **two concurrent, independent zero-context security reviewers running in two separate isolated read-only sandboxes with two different models**:
+- **Reviewer 1 (`sec-sandbox-1`, read-only worktree · `gemini-4-carbon`):** Inspects the full diff and repository files via allowlisted read-only tools in Sandbox 1.
+- **Reviewer 2 (`sec-sandbox-2`, read-only worktree · `gemini-4-neon` by default, or optional GEAP Model Garden model):** Runs concurrently in Sandbox 2 with zero shared context or workspace state.
 
 ## Fail-Closed Quorum Rule
 Step 05 passes **only if BOTH reviewers return `PASS`**, neither detects test tampering, and Layer-1 deterministic diff boundary checks report zero violations. Any `ESCALATE` triggers **Human Gate #2** and blocks merge.

@@ -97,6 +97,10 @@ def test_pinned_model_roster_and_override_precedence(
     assert resolved["blackbox_qa"] == "gemini-4-hydrogen"
     assert resolved["sec_reviewer"] == "gemini-4-carbon"
     assert resolved["release_integrator"] == "gemini-4-neon"
+    # Default dual-sandbox Reviewer 2 pins: 1P Antigravity SDK with distinct Carbon & Neon models
+    assert cfg.cross_review.provider == CrossReviewProvider.ANTIGRAVITY_SDK
+    assert cfg.cross_review.sec_model == "gemini-4-neon"
+    assert cfg.cross_review.release_model == "gemini-4-carbon"
     for spec_name in SPECIALIST_AGENT_NAMES:
         assert cfg.models.resolve(spec_name) == "gemini-4-neon"
     assert set(DEFAULT_STAGE_MODELS) - {"specialist"} == set(resolved)

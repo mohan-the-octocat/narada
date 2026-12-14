@@ -1,5 +1,5 @@
 name: "Narada Software Factory SDLC"
-description: "Autonomous 6-step Software Factory SDLC agent built on the Google Antigravity SDK. Turns a GitHub Issue into live step-by-step artifacts, 5-specialist Neon PRD validation, parallel sandboxed code, zero-context QA, dual cross-family GEAP Model Garden Security & Release audits, and a PR."
+description: "Autonomous 6-step Software Factory SDLC agent built on the Google Antigravity SDK. Turns a GitHub Issue into live step-by-step artifacts, 5-specialist Neon PRD validation, parallel sandboxed code, zero-context QA, dual-sandbox concurrent Gemini 4 Security & Release reviews, and a PR."
 author: "Mohan Sridharan"
 branding:
   icon: "cpu"
@@ -114,29 +114,29 @@ inputs:
     required: false
     default: ""
   cross-review-mode:
-    description: "Dual concurrent cross-family review mode for Steps 05 & 06: 'auto' (default), 'required' (fail-closed), or 'disabled'."
+    description: "Dual concurrent 2-sandbox review mode for Steps 05 & 06: 'auto' (default), 'required' (fail-closed), or 'disabled'."
     required: false
     default: "auto"
   cross-review-provider:
-    description: "GEAP Model Garden transport: 'vertex_anthropic' (default, Claude) or 'vertex_openapi' (DeepSeek/Qwen/Llama/Mistral MaaS)."
+    description: "Reviewer 2 provider: 'antigravity_sdk' (default, 1P Gemini in a second isolated sandbox), 'vertex_anthropic', or 'vertex_openapi'."
     required: false
-    default: "vertex_anthropic"
+    default: "antigravity_sdk"
   cross-review-project:
-    description: "Optional GCP project ID for GEAP Model Garden cross-family reviews (defaults to vertex-project / GOOGLE_CLOUD_PROJECT)."
+    description: "Optional GCP project ID when using GEAP Model Garden providers (defaults to vertex-project / GOOGLE_CLOUD_PROJECT)."
     required: false
     default: ""
   cross-review-location:
-    description: "GEAP Model Garden location (default: 'global' for vertex_anthropic, 'us-central1' for vertex_openapi)."
+    description: "Optional GEAP Model Garden location ('global' for vertex_anthropic, 'us-central1' for vertex_openapi)."
     required: false
     default: ""
   sec-cross-model:
-    description: "Non-1P GEAP Model Garden model for Step 05 Reviewer 2 (default: claude-opus-5-5)."
+    description: "Reviewer 2 model for Step 05 Sandbox 2 (default: gemini-4-neon, paired with Reviewer 1 gemini-4-carbon)."
     required: false
-    default: "claude-opus-5-5"
+    default: "gemini-4-neon"
   release-cross-model:
-    description: "Non-1P GEAP Model Garden model for Step 06 Reviewer 2 Release Audit (default: claude-opus-5-5)."
+    description: "Reviewer 2 model for Step 06 Sandbox 2 Release Audit (default: gemini-4-carbon, paired with Reviewer 1 gemini-4-neon)."
     required: false
-    default: "claude-opus-5-5"
+    default: "gemini-4-carbon"
   artifact-dir:
     description: "Target-repo relative directory where SDLC artifacts are committed."
     required: false

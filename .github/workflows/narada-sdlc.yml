@@ -53,30 +53,30 @@ on:
         type: string
         default: ""
       cross_review_mode:
-        description: "Dual cross-family review mode: auto, required, or disabled."
+        description: "Dual 2-sandbox review mode: auto, required, or disabled."
         required: false
         type: string
         default: "auto"
       cross_review_provider:
-        description: "GEAP Model Garden transport: vertex_anthropic or vertex_openapi."
+        description: "Reviewer 2 provider: antigravity_sdk (default, 1P second sandbox), vertex_anthropic, or vertex_openapi."
         required: false
         type: string
-        default: "vertex_anthropic"
+        default: "antigravity_sdk"
       cross_review_location:
-        description: "GEAP Model Garden location (e.g. global or us-central1)."
+        description: "Optional GEAP Model Garden location (e.g. global or us-central1)."
         required: false
         type: string
         default: ""
       sec_cross_model:
-        description: "Non-1P GEAP Model Garden model for Step 05 Reviewer 2."
+        description: "Reviewer 2 model for Step 05 Sandbox 2 (default: gemini-4-neon)."
         required: false
         type: string
-        default: "claude-opus-5-5"
+        default: "gemini-4-neon"
       release_cross_model:
-        description: "Non-1P GEAP Model Garden model for Step 06 Reviewer 2."
+        description: "Reviewer 2 model for Step 06 Sandbox 2 (default: gemini-4-carbon)."
         required: false
         type: string
-        default: "claude-opus-5-5"
+        default: "gemini-4-carbon"
       model:
         description: "Optional global model override (leave blank for curated Gemini 4 pins)."
         required: false

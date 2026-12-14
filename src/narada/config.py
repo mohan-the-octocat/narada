@@ -44,10 +44,11 @@ class CrossReviewMode(enum.StrEnum):
 
 
 class CrossReviewProvider(enum.StrEnum):
-    """Supported GEAP / Vertex AI Model Garden transports for non-1P frontier models."""
+    """Supported providers for concurrent dual-sandbox Reviewer 2 passes on Steps 05 & 06."""
 
-    VERTEX_ANTHROPIC = "vertex_anthropic"  # Anthropic Claude via Vertex :rawPredict (e.g. claude-opus-5-5)
-    VERTEX_OPENAPI = "vertex_openapi"  # Vertex Model Garden OpenAI-compatible MaaS (DeepSeek/Qwen/Llama/Mistral)
+    ANTIGRAVITY_SDK = "antigravity_sdk"  # 1P Gemini in a second isolated SDK sandbox (e.g. Carbon + Neon)
+    VERTEX_ANTHROPIC = "vertex_anthropic"  # Optional GEAP Model Garden Anthropic via Vertex :rawPredict
+    VERTEX_OPENAPI = "vertex_openapi"  # Optional GEAP Model Garden OpenAI-compatible MaaS (DeepSeek/Qwen/Llama)
 
 
 # Curated Gemini 4 model pins aligned with the 6-Step Software Factory architecture.
@@ -122,12 +123,18 @@ class StageModels(pydantic.BaseModel):
 
 
 class CrossReviewConfig(pydantic.BaseModel):
-    """Configuration for dual concurrent cross-family reviews on Steps 05 & 06 via GEAP Model Garden."""
+    """Configuration for dual concurrent sandboxed reviews on Steps 05 & 06.
+
+    Defaults to two distinct 1P Gemini 4 models in separate isolated Antigravity SDK
+    sandboxes (Step 05: `gemini-4-carbon` + `gemini-4-neon`; Step 06: `gemini-4-neon` +
+    `gemini-4-carbon`). Can optionally be switched to GEAP / Vertex AI Model Garden
+    (`vertex_anthropic` or `vertex_openapi`) via `provider`.
+    """
 
     mode: CrossReviewMode = CrossReviewMode.AUTO
-    provider: CrossReviewProvider = CrossReviewProvider.VERTEX_ANTHROPIC
-    sec_model: str = "claude-opus-5-5"
-    release_model: str = "claude-opus-5-5"
+    provider: CrossReviewProvider = CrossReviewProvider.ANTIGRAVITY_SDK
+    sec_model: str = "gemini-4-neon"
+    release_model: str = "gemini-4-carbon"
     project: str | None = None
     location: str = "global"
     max_diff_chars: int = pydantic.Field(default=80_000, ge=4_000)
@@ -379,25 +386,35 @@ class NaradaConfig(pydantic.BaseModel):
             or (
                 overrides.cross_review_provider.value
                 if overrides.cross_review_provider
-                else "vertex_anthropic"
+                else "antigravity_sdk"
             )
         ).strip().lower()
         cr_provider = CrossReviewProvider(raw_cr_provider)
         default_cr_location = (
             "us-central1" if cr_provider == CrossReviewProvider.VERTEX_OPENAPI else "global"
         )
+        default_sec_cr = (
+            "gemini-4-neon"
+            if cr_provider == CrossReviewProvider.ANTIGRAVITY_SDK
+            else "claude-opus-5-5"
+        )
+        default_rel_cr = (
+            "gemini-4-carbon"
+            if cr_provider == CrossReviewProvider.ANTIGRAVITY_SDK
+            else "claude-opus-5-5"
+        )
         shared_cr_model = os.environ.get("NARADA_CROSS_REVIEW_MODEL") or None
         sec_cr_model = (
             os.environ.get("NARADA_SEC_CROSS_MODEL")
             or shared_cr_model
             or overrides.sec_cross_model
-            or "claude-opus-5-5"
+            or default_sec_cr
         )
         rel_cr_model = (
             os.environ.get("NARADA_RELEASE_CROSS_MODEL")
             or shared_cr_model
             or overrides.release_cross_model
-            or "claude-opus-5-5"
+            or default_rel_cr
         )
         vertex_project = os.environ.get("GOOGLE_CLOUD_PROJECT") or None
         cross_review = CrossReviewConfig(

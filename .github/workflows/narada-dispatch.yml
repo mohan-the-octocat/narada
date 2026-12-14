@@ -106,10 +106,10 @@ jobs:
           GOOGLE_CLOUD_LOCATION: ${{ vars.GOOGLE_CLOUD_LOCATION || '' }}
           VERTEX_API_KEY: ${{ secrets.VERTEX_API_KEY }}
           NARADA_CROSS_REVIEW_MODE: ${{ vars.NARADA_CROSS_REVIEW_MODE || 'auto' }}
-          NARADA_CROSS_REVIEW_PROVIDER: ${{ vars.NARADA_CROSS_REVIEW_PROVIDER || 'vertex_anthropic' }}
+          NARADA_CROSS_REVIEW_PROVIDER: ${{ vars.NARADA_CROSS_REVIEW_PROVIDER || 'antigravity_sdk' }}
           NARADA_CROSS_REVIEW_LOCATION: ${{ vars.NARADA_CROSS_REVIEW_LOCATION || '' }}
-          NARADA_SEC_CROSS_MODEL: ${{ vars.NARADA_SEC_CROSS_MODEL || 'claude-opus-5-5' }}
-          NARADA_RELEASE_CROSS_MODEL: ${{ vars.NARADA_RELEASE_CROSS_MODEL || 'claude-opus-5-5' }}
+          NARADA_SEC_CROSS_MODEL: ${{ vars.NARADA_SEC_CROSS_MODEL || 'gemini-4-neon' }}
+          NARADA_RELEASE_CROSS_MODEL: ${{ vars.NARADA_RELEASE_CROSS_MODEL || 'gemini-4-carbon' }}
           NARADA_GATE_MODE: ${{ github.event.client_payload.gate_mode || 'autonomous' }}
           NARADA_PHASE: ${{ github.event.client_payload.phase || 'all' }}
           NARADA_AUTO_MERGE: ${{ github.event.client_payload.auto_merge || 'true' }}

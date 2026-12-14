@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,7 +36,13 @@ class WorktreeManager:
         self.repo_path = repo_path.resolve()
         self.issue_number = issue_number
         self.worktrees_root = self.repo_path / ".narada-worktrees"
+        runner_temp = os.environ.get("RUNNER_TEMP")
+        sandbox_parent = Path(runner_temp).resolve() if runner_temp else self.repo_path.parent
+        self.sandboxes_root = (
+            sandbox_parent / f".narada-sandboxes-{self.repo_path.name}-issue-{self.issue_number}"
+        )
         self._active_worktrees: list[WorktreeHandle] = []
+        self._active_sandboxes: list[WorktreeHandle] = []
 
     async def _run_git(
         self,
@@ -134,6 +141,31 @@ class WorktreeManager:
         self._active_worktrees.append(handle)
         return handle
 
+    async def create_readonly_sandbox(self, slug: str, ref: str = "HEAD") -> WorktreeHandle:
+        """Creates an isolated detached Git worktree outside `repo_path` for concurrent reviews."""
+        self.sandboxes_root.mkdir(parents=True, exist_ok=True)
+        sb_path = self.sandboxes_root / slug
+
+        if sb_path.exists():
+            await self._run_git("worktree", "remove", "--force", str(sb_path), check=False)
+            if sb_path.exists():
+                shutil.rmtree(sb_path, ignore_errors=True)
+
+        await self._run_git("worktree", "add", "--detach", str(sb_path), ref)
+        handle = WorktreeHandle(slug=slug, branch="", path=sb_path)
+        self._active_sandboxes.append(handle)
+        return handle
+
+    async def remove_sandbox(self, handle: WorktreeHandle) -> None:
+        """Removes a single detached review sandbox cleanly."""
+        await self._run_git("worktree", "remove", "--force", str(handle.path), check=False)
+        if handle.path.exists():
+            shutil.rmtree(handle.path, ignore_errors=True)
+        self._active_sandboxes = [h for h in self._active_sandboxes if h.path != handle.path]
+        await self._run_git("worktree", "prune", check=False)
+        if not self._active_sandboxes and self.sandboxes_root.exists():
+            shutil.rmtree(self.sandboxes_root, ignore_errors=True)
+
     async def commit_all(self, workdir: Path, message: str) -> str | None:
         """Stages all tracked/untracked repo changes (excluding Narada runtime dirs) and commits."""
         await self.ensure_bot_identity()
@@ -165,7 +197,8 @@ class WorktreeManager:
         """Removes all temporary Narada worktrees and deletes their local branches."""
         for handle in list(self._active_worktrees):
             await self._run_git("worktree", "remove", "--force", str(handle.path), check=False)
-            await self._run_git("branch", "-d", handle.branch, check=False)
+            if handle.branch:
+                await self._run_git("branch", "-d", handle.branch, check=False)
         self._active_worktrees.clear()
         await self._run_git("worktree", "prune", check=False)
         if self.worktrees_root.exists():

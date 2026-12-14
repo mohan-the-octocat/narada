@@ -156,6 +156,7 @@ class ReviewPanelEntry(pydantic.BaseModel):
     reviewer_name: str
     model: str
     provider: str
+    sandbox: str = ""
     verdict: str
     summary: str
     artifact_path: str

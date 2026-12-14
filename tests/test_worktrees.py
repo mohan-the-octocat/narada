@@ -53,3 +53,17 @@ async def test_parallel_worktrees_merge_and_prune(tmp_path: Path) -> None:
     assert "backend.py" in changed
     assert "frontend.py" in changed
     assert not any(".narada-runtime" in p for p in changed)
+
+    # Detached read-only review sandboxes live OUTSIDE repo_path and are isolated from each other
+    sb1 = await mgr.create_readonly_sandbox("sec-sandbox-1", "HEAD")
+    sb2 = await mgr.create_readonly_sandbox("sec-sandbox-2", "HEAD")
+    assert sb1.path != sb2.path
+    assert not sb1.path.is_relative_to(repo)
+    assert not sb2.path.is_relative_to(repo)
+    assert (sb1.path / "backend.py").is_file()
+    assert (sb2.path / "frontend.py").is_file()
+    await mgr.remove_sandbox(sb1)
+    await mgr.remove_sandbox(sb2)
+    assert not sb1.path.exists()
+    assert not sb2.path.exists()
+    assert not mgr.sandboxes_root.exists()

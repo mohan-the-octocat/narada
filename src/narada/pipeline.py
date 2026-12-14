@@ -15,6 +15,7 @@ from google.antigravity import Agent, LocalAgentConfig, types
 
 from narada.config import (
     CrossReviewMode,
+    CrossReviewProvider,
     GateMode,
     NaradaConfig,
     PipelinePhase,
@@ -229,12 +230,12 @@ class _IssueProgressTracker:
             ),
             _TrackerRow(
                 "05",
-                "Step 05 · Dual `sec-reviewer` (Concurrent)",
+                "Step 05 · Dual `sec-reviewer` (2 Sandboxes)",
                 f"`{config.models.resolve('sec_reviewer')}` + `{cr_sec}`",
             ),
             _TrackerRow(
                 "06",
-                "Step 06 · Dual `release-integrator` (Concurrent)",
+                "Step 06 · Dual `release-integrator` (2 Sandboxes)",
                 f"`{config.models.resolve('release_integrator')}` + `{cr_rel}`",
             ),
         ]
@@ -287,9 +288,9 @@ class NaradaPipeline:
           [Human Gate #1]
       03  feature-builder        -> Parallel sandboxed Git worktrees (gemini-4-neon)
       04  blackbox-qa            -> Brand-new ZERO-CONTEXT session + repair loop (gemini-4-hydrogen)
-      05  sec-reviewer (Dual)    -> Concurrent 1P (gemini-4-carbon) + GEAP Model Garden (claude-opus-5-5)
+      05  sec-reviewer (Dual)    -> Concurrent 2-Sandbox 1P (gemini-4-carbon + gemini-4-neon; GEAP optional)
           [Human Gate #2 on ESCALATE]
-      06  release-integrator     -> Concurrent 1P (gemini-4-neon) + GEAP Release Audit (claude-opus-5-5)
+      06  release-integrator     -> Concurrent 2-Sandbox 1P (gemini-4-neon + gemini-4-carbon; GEAP optional)
           [Human Gate #3 or Auto-Merge]
     """
 
@@ -1092,22 +1093,58 @@ class NaradaPipeline:
         base_branch: str,
         changed_files: list[str],
         evidence_bundle: str,
-    ) -> tuple[SecurityReviewOutput, StageUsage, str]:
-        """Runs Reviewer 2 for Step 05 via GEAP Model Garden (or auto 1P cross-model fallback)."""
+        sandbox_dir: Path,
+    ) -> tuple[SecurityReviewOutput, StageUsage, str, str]:
+        """Runs Reviewer 2 for Step 05 in a separate isolated sandbox with a distinct model."""
         cr = self.config.cross_review
+        primary_model = self.config.models.resolve("sec_reviewer")
         sys_prompt = (
-            "You are Reviewer 2 (Independent Cross-Family InfoSec & PR Auditor) in Narada Step 05. "
-            "Audit the provided git diff, PRD validation, Functional Spec, and QA report for OWASP "
-            "Top 10 vulnerabilities, auth/IDOR gaps, fail-closed timeouts, secret leaks, and test "
-            "tampering. Return strict JSON matching SecurityReviewOutput (`verdict`: PASS or ESCALATE)."
+            "You are Reviewer 2 (Independent Zero-Context Read-Only Security & PR Auditor) in "
+            "Narada Step 05, running in an isolated second sandbox independent from Reviewer 1. "
+            "Audit the full diff, PRD validation, Functional Spec, and QA report for OWASP Top 10 "
+            "vulnerabilities, auth/IDOR gaps, fail-closed timeouts, secret leaks, and test "
+            "tampering. Do NOT modify files. Return strict JSON matching SecurityReviewOutput "
+            "(`verdict`: PASS or ESCALATE)."
         )
-        user_prompt = (
+        sdk_prompt = (
+            f"Audit `git diff {base_branch}...HEAD` for Issue #{issue.number} ('{issue.title}') "
+            f"from your independent read-only sandbox.\nChanged files:\n"
+            + "\n".join(f"- `{p}`" for p in changed_files)
+            + f"\n\nCross-check against `{self._artifact_rel('02B-PRD-VALIDATION.md')}`, "
+            f"`{self._artifact_rel('02C-FUNCTIONAL-SPEC.md')}`, and `{self._artifact_rel('04-QA-REPORT.md')}`.\n"
+            f"Return structured JSON with verdict `PASS` or `ESCALATE`, `test_tampering_detected`, "
+            f"and all findings."
+        )
+        remote_prompt = (
             f"Audit GitHub Issue #{issue.number} ('{issue.title}') diff against `{base_branch}`.\n"
             f"Changed files:\n"
             + "\n".join(f"- `{p}`" for p in changed_files)
             + f"\n\n{evidence_bundle}"
         )
 
+        # Default 1P Dual-Sandbox path: distinct Gemini 4 model in its own detached read-only worktree
+        if cr.provider == CrossReviewProvider.ANTIGRAVITY_SDK:
+            second_model = cr.sec_model
+            note = ""
+            if second_model == primary_model:
+                second_model = (
+                    "gemini-4-neon" if "carbon" in primary_model.lower() else "gemini-4-carbon"
+                )
+                note = f"Auto-selected distinct 1P model `{second_model}` (differing from `{primary_model}`)"
+            out, usage = await self._run_agent(
+                stage="sec_reviewer_cross",
+                model_override=second_model,
+                skill_name="sec-reviewer",
+                workspace_dir=sandbox_dir,
+                system_instructions=sys_prompt,
+                prompt=sdk_prompt,
+                schema=SecurityReviewOutput,
+                read_only=True,
+                allow_shell=True,
+            )
+            return out, usage, note, "sec-sandbox-2 (read-only)"
+
+        # Optional GEAP Model Garden non-1P transport (vertex_anthropic / vertex_openapi)
         available, reason = self.cross_reviewer.is_available()
         if available:
             try:
@@ -1115,11 +1152,11 @@ class NaradaPipeline:
                     stage="sec_reviewer_cross",
                     model=cr.sec_model,
                     system_instructions=sys_prompt,
-                    prompt=user_prompt,
+                    prompt=remote_prompt,
                     schema=SecurityReviewOutput,
                 )
                 self.stage_usages.append(usage)
-                return out, usage, ""
+                return out, usage, "", f"geap:{cr.provider.value}"
             except ModelGardenError as exc:
                 if cr.mode == CrossReviewMode.REQUIRED:
                     fail_out = SecurityReviewOutput(
@@ -1144,6 +1181,7 @@ class NaradaPipeline:
                             provider=f"geap:{cr.provider.value}",
                         ),
                         f"Fail-closed GEAP error: {exc}",
+                        f"geap:{cr.provider.value}",
                     )
                 fallback_note = f"Fallback to 1P distinct Gemini model (GEAP error: {exc})"
         else:
@@ -1170,11 +1208,11 @@ class NaradaPipeline:
                         provider=f"geap:{cr.provider.value}",
                     ),
                     f"Fail-closed: {reason}",
+                    f"geap:{cr.provider.value}",
                 )
             fallback_note = f"Fallback to 1P distinct Gemini model (no GEAP credentials: {reason})"
 
-        # Auto fallback: distinct 1P Gemini model (gemini-4-neon if primary is carbon, else carbon)
-        primary_model = self.config.models.resolve("sec_reviewer")
+        # Auto fallback: distinct 1P Gemini model inside isolated sec-sandbox-2
         fallback_model = (
             "gemini-4-neon" if "carbon" in primary_model.lower() else "gemini-4-carbon"
         )
@@ -1182,14 +1220,14 @@ class NaradaPipeline:
             stage="sec_reviewer_cross_fallback",
             model_override=fallback_model,
             skill_name="sec-reviewer",
-            workspace_dir=self.config.target_repo_path,
+            workspace_dir=sandbox_dir,
             system_instructions=sys_prompt,
-            prompt=user_prompt,
+            prompt=sdk_prompt,
             schema=SecurityReviewOutput,
             read_only=True,
             allow_shell=True,
         )
-        return out, usage, fallback_note
+        return out, usage, fallback_note, "sec-sandbox-2 (read-only)"
 
     async def _run_security_phase(
         self,
@@ -1211,30 +1249,46 @@ class NaradaPipeline:
             if matches_frozen_path(path_str, self.config.target_repo_path, self.config.frozen_paths):
                 deterministic_violations.append(f"Frozen path modified in diff: `{path_str}`")
 
-        # Prepare evidence bundle for concurrent cross-family reviewer
-        diff_patch = await self.worktrees.diff_text(
-            base_branch,
-            max_chars=self.config.cross_review.max_diff_chars,
-            exclude_artifact_dir=str(self.config.issue_artifact_rel_dir.as_posix()),
-        )
-        evidence_bundle = (
-            f"## 02B-PRD-VALIDATION.md\n{self._read_artifact_safe(self._artifact_rel('02B-PRD-VALIDATION.md'), 12_000)}\n\n"
-            f"## 02C-FUNCTIONAL-SPEC.md\n{self._read_artifact_safe(self._artifact_rel('02C-FUNCTIONAL-SPEC.md'), 16_000)}\n\n"
-            f"## 04-QA-REPORT.md\n{self._read_artifact_safe(self._artifact_rel('04-QA-REPORT.md'), 12_000)}\n\n"
-            f"## Unified Git Diff ({base_branch}...HEAD)\n```diff\n{diff_patch}\n```"
+        # Prepare evidence bundle (used when remote GEAP Model Garden provider is configured)
+        evidence_bundle = ""
+        if self.config.cross_review.provider != CrossReviewProvider.ANTIGRAVITY_SDK:
+            diff_patch = await self.worktrees.diff_text(
+                base_branch,
+                max_chars=self.config.cross_review.max_diff_chars,
+                exclude_artifact_dir=str(self.config.issue_artifact_rel_dir.as_posix()),
+            )
+            evidence_bundle = (
+                f"## 02B-PRD-VALIDATION.md\n{self._read_artifact_safe(self._artifact_rel('02B-PRD-VALIDATION.md'), 12_000)}\n\n"
+                f"## 02C-FUNCTIONAL-SPEC.md\n{self._read_artifact_safe(self._artifact_rel('02C-FUNCTIONAL-SPEC.md'), 16_000)}\n\n"
+                f"## 04-QA-REPORT.md\n{self._read_artifact_safe(self._artifact_rel('04-QA-REPORT.md'), 12_000)}\n\n"
+                f"## Unified Git Diff ({base_branch}...HEAD)\n```diff\n{diff_patch}\n```"
+            )
+
+        run_dual = (
+            self.config.cross_review.mode != CrossReviewMode.DISABLED
+            and self.config.cross_review.enabled_for_sec
         )
 
-        # Reviewer 1 (1P Antigravity SDK zero-context read-only)
+        # Create TWO completely isolated detached read-only sandboxes outside target_repo_path
+        sandbox_1 = await self.worktrees.create_readonly_sandbox("sec-sandbox-1", "HEAD")
+        sandbox_2 = (
+            await self.worktrees.create_readonly_sandbox("sec-sandbox-2", "HEAD")
+            if run_dual
+            else None
+        )
+
+        # Reviewer 1 (1P Antigravity SDK zero-context read-only in Sandbox 1)
         async def _run_primary() -> tuple[SecurityReviewOutput, StageUsage]:
             return await self._run_agent(
                 stage="sec_reviewer_primary",
                 model_key="sec_reviewer",
                 skill_name="sec-reviewer",
-                workspace_dir=self.config.target_repo_path,
+                workspace_dir=sandbox_1.path,
                 system_instructions=(
                     "You are Narada Step 05 Reviewer 1 (sec-reviewer) running in a BRAND-NEW "
-                    "ZERO-CONTEXT read-only session. Audit the full diff for OWASP Top 10 flaws, "
-                    "auth/IDOR, fail-closed timeouts, secret leaks, and test tampering. Do NOT modify files."
+                    "ZERO-CONTEXT read-only sandbox independent from feature-builder and Reviewer 2. "
+                    "Audit the full diff for OWASP Top 10 flaws, auth/IDOR, fail-closed timeouts, "
+                    "secret leaks, and test tampering. Do NOT modify files."
                 ),
                 prompt=(
                     f"Audit `git diff {base_branch}...HEAD` for Issue #{issue.number}.\n"
@@ -1250,40 +1304,44 @@ class NaradaPipeline:
                 allow_shell=True,
             )
 
-        run_dual = (
-            self.config.cross_review.mode != CrossReviewMode.DISABLED
-            and self.config.cross_review.enabled_for_sec
-        )
-        if run_dual:
-            (r1_out, u_r1), (r2_out, u_r2, r2_fallback) = await asyncio.gather(
-                _run_primary(),
-                self._run_cross_family_security_review(
-                    issue=issue,
-                    base_branch=base_branch,
-                    changed_files=changed,
-                    evidence_bundle=evidence_bundle,
-                ),
-            )
-        else:
-            r1_out, u_r1 = await _run_primary()
-            r2_out, u_r2, r2_fallback = None, None, ""
+        try:
+            if run_dual and sandbox_2 is not None:
+                (r1_out, u_r1), (r2_out, u_r2, r2_fallback, r2_sandbox) = await asyncio.gather(
+                    _run_primary(),
+                    self._run_cross_family_security_review(
+                        issue=issue,
+                        base_branch=base_branch,
+                        changed_files=changed,
+                        evidence_bundle=evidence_bundle,
+                        sandbox_dir=sandbox_2.path,
+                    ),
+                )
+            else:
+                r1_out, u_r1 = await _run_primary()
+                r2_out, u_r2, r2_fallback, r2_sandbox = None, None, "", ""
+        finally:
+            await self.worktrees.remove_sandbox(sandbox_1)
+            if sandbox_2 is not None:
+                await self.worktrees.remove_sandbox(sandbox_2)
 
         # Write dedicated artifact per reviewer
-        r1_rel = f"{sec_reviews_dir}/sec-reviewer-1p-{_slugify_model(u_r1.model)}.md"
+        r1_rel = f"{sec_reviews_dir}/sec-reviewer-1-{_slugify_model(u_r1.model)}.md"
         (self.config.target_repo_path / r1_rel).write_text(
             self._render_single_security_review_md(
-                title=f"Step 05 Reviewer 1 (1P SDK · `{u_r1.model}`)",
+                title=f"Step 05 Reviewer 1 (Sandbox 1 · `{u_r1.model}`)",
                 issue=issue,
                 report=r1_out,
                 usage=u_r1,
+                sandbox="sec-sandbox-1 (read-only)",
             ),
             encoding="utf-8",
         )
         panel_entries: list[ReviewPanelEntry] = [
             ReviewPanelEntry(
-                reviewer_name="sec-reviewer-1p",
+                reviewer_name="sec-reviewer-1",
                 model=u_r1.model,
                 provider=u_r1.provider,
+                sandbox="sec-sandbox-1 (read-only)",
                 verdict=r1_out.verdict,
                 summary=r1_out.summary,
                 artifact_path=r1_rel,
@@ -1295,22 +1353,24 @@ class NaradaPipeline:
         quorum_pass = r1_out.verdict == "PASS" and not r1_out.test_tampering_detected
 
         if r2_out is not None and u_r2 is not None:
-            r2_rel = f"{sec_reviews_dir}/sec-reviewer-cross-{_slugify_model(u_r2.model)}.md"
+            r2_rel = f"{sec_reviews_dir}/sec-reviewer-2-{_slugify_model(u_r2.model)}.md"
             (self.config.target_repo_path / r2_rel).write_text(
                 self._render_single_security_review_md(
-                    title=f"Step 05 Reviewer 2 (Cross-Family · `{u_r2.model}`)",
+                    title=f"Step 05 Reviewer 2 (Sandbox 2 · `{u_r2.model}`)",
                     issue=issue,
                     report=r2_out,
                     usage=u_r2,
+                    sandbox=r2_sandbox,
                     fallback_note=r2_fallback,
                 ),
                 encoding="utf-8",
             )
             panel_entries.append(
                 ReviewPanelEntry(
-                    reviewer_name="sec-reviewer-cross",
+                    reviewer_name="sec-reviewer-2",
                     model=u_r2.model,
                     provider=u_r2.provider,
+                    sandbox=r2_sandbox,
                     verdict=r2_out.verdict,
                     summary=r2_out.summary,
                     artifact_path=r2_rel,
@@ -1325,9 +1385,11 @@ class NaradaPipeline:
             quorum_pass = False
 
         overall_verdict = "PASS" if quorum_pass else "ESCALATE"
-        summary_parts = [f"Reviewer 1 (`{u_r1.model}`): `{r1_out.verdict}` — {r1_out.summary}"]
+        summary_parts = [f"Reviewer 1 (`{u_r1.model}`, `sec-sandbox-1`): `{r1_out.verdict}` — {r1_out.summary}"]
         if r2_out is not None and u_r2 is not None:
-            summary_parts.append(f"Reviewer 2 (`{u_r2.model}`): `{r2_out.verdict}` — {r2_out.summary}")
+            summary_parts.append(
+                f"Reviewer 2 (`{u_r2.model}`, `{r2_sandbox}`): `{r2_out.verdict}` — {r2_out.summary}"
+            )
         if deterministic_violations:
             summary_parts.append(
                 "Layer-1 Deterministic Diff Violations: " + "; ".join(deterministic_violations)
@@ -1346,16 +1408,16 @@ class NaradaPipeline:
         (self.config.target_repo_path / sec_path).write_text(sec_md, encoding="utf-8")
 
         sha_05 = await self._checkpoint_and_push(
-            f"narada(#{issue.number}): Step 05 dual security review ({overall_verdict})"
+            f"narada(#{issue.number}): Step 05 dual sandboxed security review ({overall_verdict})"
         )
         panel_rows = [
-            "| Reviewer | Model | Provider | Verdict | Summary | Artifact |",
-            "|---|---|---|---|---|---|",
+            "| Reviewer | Model | Sandbox | Provider | Verdict | Summary | Artifact |",
+            "|---|---|---|---|---|---|---|",
         ]
         for entry in panel_entries:
             note = f"{entry.summary}" + (f" *({entry.fallback_note})*" if entry.fallback_note else "")
             panel_rows.append(
-                f"| `{entry.reviewer_name}` | `{entry.model}` | `{entry.provider}` | "
+                f"| `{entry.reviewer_name}` | `{entry.model}` | `{entry.sandbox}` | `{entry.provider}` | "
                 f"`{entry.verdict}` | {note.replace(chr(10), ' ')} | "
                 f"{self._artifact_link(sha_05, entry.artifact_path)} |"
             )
@@ -1373,14 +1435,14 @@ class NaradaPipeline:
             models=models_str,
         )
         await self._safe_post_step_update(
-            f"### Step 05 · Dual `sec-reviewer` (Concurrent Cross-Family Panel) — `{overall_verdict}`\n"
+            f"### Step 05 · Dual `sec-reviewer` (2 Isolated Sandboxes · Concurrent) — `{overall_verdict}`\n"
             f"- **Quorum Verdict:** `{overall_verdict}` · **Test Tampering:** `{tampering}` · "
             f"**Layer-1 Blocks:** `{self.audit_logger.blocked_count}` · **Commit:** {self._commit_link(sha_05)}\n"
             f"- **Artifacts:** {all_links}\n\n"
             + "\n".join(panel_rows)
         )
         if overall_verdict == "PASS":
-            await self._sync_tracker(headline="Step 06 · Dual release-integrator (Concurrent)")
+            await self._sync_tracker(headline="Step 06 · Dual release-integrator (2 Sandboxes)")
         return synthesized, panel_entries
 
     async def _run_cross_family_release_audit(
@@ -1389,21 +1451,57 @@ class NaradaPipeline:
         issue: GitHubIssue,
         base_branch: str,
         evidence_bundle: str,
-    ) -> tuple[ReleaseAuditOutput, StageUsage, str]:
-        """Runs Reviewer 2 for Step 06 via GEAP Model Garden (or auto 1P cross-model fallback)."""
+        sandbox_dir: Path,
+    ) -> tuple[ReleaseAuditOutput, StageUsage, str, str]:
+        """Runs Reviewer 2 for Step 06 in a separate isolated sandbox with a distinct model."""
         cr = self.config.cross_review
+        primary_model = self.config.models.resolve("release_integrator")
         sys_prompt = (
-            "You are Reviewer 2 (Independent Cross-Family Release Auditor) in Narada Step 06. "
+            "You are Reviewer 2 (Independent Zero-Context Read-Only Release Auditor) in Narada "
+            "Step 06, running in a separate isolated sandbox from Reviewer 1 (`release-integrator`). "
             "Audit the final diff against the Validated PRD, Functional Spec, QA Report, and "
             "Security Review for release readiness: spec-vs-diff drift, backwards-compatibility "
             "breaks, rollback safety, missing regression evidence, and AGENTS.md compounding "
-            "lessons. Return strict JSON matching ReleaseAuditOutput (`verdict`: APPROVE or BLOCK)."
+            "lessons. Do NOT modify files. Return strict JSON matching ReleaseAuditOutput "
+            "(`verdict`: APPROVE or BLOCK)."
         )
-        user_prompt = (
+        sdk_prompt = (
+            f"Perform an independent read-only release readiness audit for Issue #{issue.number} "
+            f"('{issue.title}') targeting base branch `{base_branch}` from your isolated sandbox.\n"
+            f"Inspect `git diff {base_branch}...HEAD`, `{self._artifact_rel('02A-PRD.md')}`, "
+            f"`{self._artifact_rel('02C-FUNCTIONAL-SPEC.md')}`, `{self._artifact_rel('04-QA-REPORT.md')}`, "
+            f"and `{self._artifact_rel('05-SECURITY-REVIEW.md')}`.\n"
+            f"Check spec-vs-diff drift, rollback safety, regression coverage, and `AGENTS.md` "
+            f"compounding lessons. Return strict JSON (`verdict`: APPROVE or BLOCK)."
+        )
+        remote_prompt = (
             f"Perform independent release readiness audit for Issue #{issue.number} ('{issue.title}') "
             f"targeting base branch `{base_branch}`.\n\n{evidence_bundle}"
         )
 
+        # Default 1P Dual-Sandbox path: distinct Gemini 4 model in its own detached read-only worktree
+        if cr.provider == CrossReviewProvider.ANTIGRAVITY_SDK:
+            second_model = cr.release_model
+            note = ""
+            if second_model == primary_model:
+                second_model = (
+                    "gemini-4-carbon" if "neon" in primary_model.lower() else "gemini-4-neon"
+                )
+                note = f"Auto-selected distinct 1P model `{second_model}` (differing from `{primary_model}`)"
+            out, usage = await self._run_agent(
+                stage="release_auditor_cross",
+                model_override=second_model,
+                skill_name="release-integrator",
+                workspace_dir=sandbox_dir,
+                system_instructions=sys_prompt,
+                prompt=sdk_prompt,
+                schema=ReleaseAuditOutput,
+                read_only=True,
+                allow_shell=True,
+            )
+            return out, usage, note, "release-audit-sandbox-2 (read-only)"
+
+        # Optional GEAP Model Garden non-1P transport
         available, reason = self.cross_reviewer.is_available()
         if available:
             try:
@@ -1411,11 +1509,11 @@ class NaradaPipeline:
                     stage="release_auditor_cross",
                     model=cr.release_model,
                     system_instructions=sys_prompt,
-                    prompt=user_prompt,
+                    prompt=remote_prompt,
                     schema=ReleaseAuditOutput,
                 )
                 self.stage_usages.append(usage)
-                return out, usage, ""
+                return out, usage, "", f"geap:{cr.provider.value}"
             except ModelGardenError as exc:
                 if cr.mode == CrossReviewMode.REQUIRED:
                     fail_out = ReleaseAuditOutput(
@@ -1438,6 +1536,7 @@ class NaradaPipeline:
                             provider=f"geap:{cr.provider.value}",
                         ),
                         f"Fail-closed GEAP error: {exc}",
+                        f"geap:{cr.provider.value}",
                     )
                 fallback_note = f"Fallback to 1P distinct Gemini model (GEAP error: {exc})"
         else:
@@ -1462,10 +1561,10 @@ class NaradaPipeline:
                         provider=f"geap:{cr.provider.value}",
                     ),
                     f"Fail-closed: {reason}",
+                    f"geap:{cr.provider.value}",
                 )
             fallback_note = f"Fallback to 1P distinct Gemini model (no GEAP credentials: {reason})"
 
-        primary_model = self.config.models.resolve("release_integrator")
         fallback_model = (
             "gemini-4-carbon" if "neon" in primary_model.lower() else "gemini-4-neon"
         )
@@ -1473,14 +1572,14 @@ class NaradaPipeline:
             stage="release_auditor_cross_fallback",
             model_override=fallback_model,
             skill_name="release-integrator",
-            workspace_dir=self.config.target_repo_path,
+            workspace_dir=sandbox_dir,
             system_instructions=sys_prompt,
-            prompt=user_prompt,
+            prompt=sdk_prompt,
             schema=ReleaseAuditOutput,
             read_only=True,
             allow_shell=True,
         )
-        return out, usage, fallback_note
+        return out, usage, fallback_note, "release-audit-sandbox-2 (read-only)"
 
     async def _run_release_phase(
         self,
@@ -1496,19 +1595,21 @@ class NaradaPipeline:
         (self.config.target_repo_path / rel_reviews_dir).mkdir(parents=True, exist_ok=True)
 
         diff_stat = await self.worktrees.diff_stat(base_branch)
-        diff_patch = await self.worktrees.diff_text(
-            base_branch,
-            max_chars=self.config.cross_review.max_diff_chars,
-            exclude_artifact_dir=str(self.config.issue_artifact_rel_dir.as_posix()),
-        )
-        release_evidence = (
-            f"## 02A-PRD.md\n{self._read_artifact_safe(self._artifact_rel('02A-PRD.md'), 10_000)}\n\n"
-            f"## 02C-FUNCTIONAL-SPEC.md\n{self._read_artifact_safe(self._artifact_rel('02C-FUNCTIONAL-SPEC.md'), 14_000)}\n\n"
-            f"## 04-QA-REPORT.md\n{self._read_artifact_safe(qa_report.artifact_path, 10_000)}\n\n"
-            f"## 05-SECURITY-REVIEW.md\n{self._read_artifact_safe(sec_report.artifact_path, 10_000)}\n\n"
-            f"## Diff Stat\n```\n{diff_stat}\n```\n\n"
-            f"## Unified Git Diff ({base_branch}...HEAD)\n```diff\n{diff_patch}\n```"
-        )
+        release_evidence = ""
+        if self.config.cross_review.provider != CrossReviewProvider.ANTIGRAVITY_SDK:
+            diff_patch = await self.worktrees.diff_text(
+                base_branch,
+                max_chars=self.config.cross_review.max_diff_chars,
+                exclude_artifact_dir=str(self.config.issue_artifact_rel_dir.as_posix()),
+            )
+            release_evidence = (
+                f"## 02A-PRD.md\n{self._read_artifact_safe(self._artifact_rel('02A-PRD.md'), 10_000)}\n\n"
+                f"## 02C-FUNCTIONAL-SPEC.md\n{self._read_artifact_safe(self._artifact_rel('02C-FUNCTIONAL-SPEC.md'), 14_000)}\n\n"
+                f"## 04-QA-REPORT.md\n{self._read_artifact_safe(qa_report.artifact_path, 10_000)}\n\n"
+                f"## 05-SECURITY-REVIEW.md\n{self._read_artifact_safe(sec_report.artifact_path, 10_000)}\n\n"
+                f"## Diff Stat\n```\n{diff_stat}\n```\n\n"
+                f"## Unified Git Diff ({base_branch}...HEAD)\n```diff\n{diff_patch}\n```"
+            )
 
         async def _run_primary_release() -> tuple[WalkthroughOutput, StageUsage]:
             return await self._run_agent(
@@ -1517,9 +1618,10 @@ class NaradaPipeline:
                 skill_name="release-integrator",
                 workspace_dir=self.config.target_repo_path,
                 system_instructions=(
-                    "You are Narada Step 06 Reviewer 1 (release-integrator). Run final regression "
-                    "verification, author an inspectable Release Walkthrough artifact, and propose "
-                    "concrete AGENTS.md / guardrail compounding improvements from lessons learned."
+                    "You are Narada Step 06 Reviewer 1 (release-integrator) running in Sandbox 1 "
+                    "(integration workspace). Run final regression verification, author an "
+                    "inspectable Release Walkthrough artifact, and propose concrete AGENTS.md / "
+                    "guardrail compounding improvements from lessons learned."
                 ),
                 prompt=(
                     f"Prepare the release for Issue #{issue.number}: '{issue.title}'.\n"
@@ -1540,18 +1642,30 @@ class NaradaPipeline:
             self.config.cross_review.mode != CrossReviewMode.DISABLED
             and self.config.cross_review.enabled_for_release
         )
-        if run_dual:
-            (walkthrough, u_rel), (audit_out, u_aud, aud_fallback) = await asyncio.gather(
-                _run_primary_release(),
-                self._run_cross_family_release_audit(
-                    issue=issue,
-                    base_branch=base_branch,
-                    evidence_bundle=release_evidence,
-                ),
-            )
-        else:
-            walkthrough, u_rel = await _run_primary_release()
-            audit_out, u_aud, aud_fallback = None, None, ""
+        audit_sandbox = (
+            await self.worktrees.create_readonly_sandbox("release-audit-sandbox-2", "HEAD")
+            if run_dual
+            else None
+        )
+        try:
+            if run_dual and audit_sandbox is not None:
+                (walkthrough, u_rel), (audit_out, u_aud, aud_fallback, aud_sandbox_label) = (
+                    await asyncio.gather(
+                        _run_primary_release(),
+                        self._run_cross_family_release_audit(
+                            issue=issue,
+                            base_branch=base_branch,
+                            evidence_bundle=release_evidence,
+                            sandbox_dir=audit_sandbox.path,
+                        ),
+                    )
+                )
+            else:
+                walkthrough, u_rel = await _run_primary_release()
+                audit_out, u_aud, aud_fallback, aud_sandbox_label = None, None, "", ""
+        finally:
+            if audit_sandbox is not None:
+                await self.worktrees.remove_sandbox(audit_sandbox)
 
         audit_rel: str | None = None
         release_audit_verdict = "DISABLED"
@@ -1563,17 +1677,18 @@ class NaradaPipeline:
                     issue=issue,
                     audit=audit_out,
                     usage=u_aud,
+                    sandbox=aud_sandbox_label,
                     fallback_note=aud_fallback,
                 ),
                 encoding="utf-8",
             )
 
-        # Append dual-panel release audit + full model/token telemetry to 06-WALKTHROUGH.md
+        # Append dual-sandbox release audit + full model/token telemetry to 06-WALKTHROUGH.md
         wt_file = self.config.target_repo_path / walkthrough_path
         extra_sections: list[str] = []
         if audit_out is not None and u_aud is not None and audit_rel is not None:
             extra_sections.append(
-                f"## Concurrent Cross-Family Release Audit (`{u_aud.model}`)\n"
+                f"## Concurrent Independent Release Audit (`{u_aud.model}` · `{aud_sandbox_label}`)\n"
                 f"- **Verdict:** `{audit_out.verdict}` · **Provider:** `{u_aud.provider}`"
                 + (f" · *({aud_fallback})*" if aud_fallback else "")
                 + f"\n- **Summary:** {audit_out.summary}\n"
@@ -1588,7 +1703,7 @@ class NaradaPipeline:
         wt_file.write_text(existing_wt + "\n\n" + "\n\n".join(extra_sections), encoding="utf-8")
 
         sha_06 = await self._checkpoint_and_push(
-            f"narada(#{issue.number}): Step 06 Release Walkthrough & Cross-Family Release Audit"
+            f"narada(#{issue.number}): Step 06 Release Walkthrough & Dual-Sandbox Release Audit"
         )
         link_wt = self._artifact_link(sha_06, walkthrough_path)
         link_aud = self._artifact_link(sha_06, audit_rel) if audit_rel else ""
@@ -1599,7 +1714,7 @@ class NaradaPipeline:
             pr_body = f"Closes #{issue.number}\n\n{pr_body}"
         if audit_out is not None and u_aud is not None and audit_rel is not None:
             pr_body += (
-                f"\n\n### Concurrent Cross-Family Release Audit (`{u_aud.model}`): `{audit_out.verdict}`\n"
+                f"\n\n### Concurrent Independent Release Audit (`{u_aud.model}` · `{aud_sandbox_label}`): `{audit_out.verdict}`\n"
                 f"{audit_out.summary} ({link_aud})"
             )
         pr_body += "\n\n" + self._render_usage_table()
@@ -1663,9 +1778,9 @@ class NaradaPipeline:
             models=models_06,
         )
 
-        # Chronological Step 06 comment with both reviewers' job summaries + artifact links
+        # Chronological Step 06 comment with both sandboxed reviewers' job summaries + artifact links
         step6_lines = [
-            f"### Step 06 · Dual `release-integrator` (Concurrent Panel) — `{gate_status}`",
+            f"### Step 06 · Dual `release-integrator` (2 Isolated Sandboxes · Concurrent) — `{gate_status}`",
             f"- **Commit:** {self._commit_link(sha_06)} · **QA:** `{qa_report.verdict}` · "
             f"**Security Quorum:** `{sec_report.verdict}` · **Release Audit:** `{release_audit_verdict}`",
         ]
@@ -1673,15 +1788,16 @@ class NaradaPipeline:
             step6_lines.append(f"- **Pull Request:** {pr.html_url}")
         step6_lines.extend(
             [
-                f"- **Reviewer 1 (`release-integrator` · `{u_rel.model}` · `{u_rel.total_tokens:,}` tok):** "
-                f"{walkthrough.summary} ({link_wt})",
+                f"- **Reviewer 1 (`release-integrator` · `{u_rel.model}` · `integration-workspace` · "
+                f"`{u_rel.total_tokens:,}` tok):** {walkthrough.summary} ({link_wt})",
             ]
         )
         if audit_out is not None and u_aud is not None:
             fb_txt = f" *({aud_fallback})*" if aud_fallback else ""
             step6_lines.append(
-                f"- **Reviewer 2 (`release-auditor` · `{u_aud.model}` · `{u_aud.provider}` · "
-                f"`{u_aud.total_tokens:,}` tok):** `{audit_out.verdict}` — {audit_out.summary}{fb_txt} ({link_aud})"
+                f"- **Reviewer 2 (`release-auditor` · `{u_aud.model}` · `{aud_sandbox_label}` · "
+                f"`{u_aud.provider}` · `{u_aud.total_tokens:,}` tok):** `{audit_out.verdict}` — "
+                f"{audit_out.summary}{fb_txt} ({link_aud})"
             )
         if walkthrough.compounding_proposals:
             step6_lines.append(
@@ -1836,6 +1952,7 @@ class NaradaPipeline:
         issue: GitHubIssue,
         report: SecurityReviewOutput,
         usage: StageUsage,
+        sandbox: str = "",
         fallback_note: str = "",
     ) -> str:
         lines = [
@@ -1843,10 +1960,16 @@ class NaradaPipeline:
             "",
             f"- **Model:** `{usage.model}`",
             f"- **Provider:** `{usage.provider}`",
-            f"- **Verdict:** `{report.verdict}`",
-            f"- **Test Tampering Detected:** `{report.test_tampering_detected}`",
-            f"- **Tokens:** `{usage.total_tokens:,}`",
         ]
+        if sandbox:
+            lines.append(f"- **Sandbox:** `{sandbox}`")
+        lines.extend(
+            [
+                f"- **Verdict:** `{report.verdict}`",
+                f"- **Test Tampering Detected:** `{report.test_tampering_detected}`",
+                f"- **Tokens:** `{usage.total_tokens:,}`",
+            ]
+        )
         if fallback_note:
             lines.append(f"- **Routing Note:** {fallback_note}")
         lines.extend(["", "## Summary", report.summary, "", "## Findings"])
@@ -1869,20 +1992,20 @@ class NaradaPipeline:
         panel_entries: list[ReviewPanelEntry],
     ) -> str:
         lines = [
-            f"# Step 05 — Dual Zero-Trust Security Review (Issue #{issue.number})",
+            f"# Step 05 — Dual Sandboxed Zero-Trust Security Review (Issue #{issue.number})",
             "",
             f"- **Verdict:** `{report.verdict}` *(Fail-Closed Quorum)*",
             f"- **Test Tampering Detected:** `{report.test_tampering_detected}`",
             f"- **Layer-1 Deterministic Blocks During Run:** `{self.audit_logger.blocked_count}`",
             "",
-            "## Concurrent Review Panel",
-            "| Reviewer | Model | Provider | Verdict | Artifact |",
-            "|---|---|---|---|---|",
+            "## Concurrent 2-Sandbox Review Panel",
+            "| Reviewer | Model | Sandbox | Provider | Verdict | Artifact |",
+            "|---|---|---|---|---|---|",
         ]
         for entry in panel_entries:
             lines.append(
-                f"| `{entry.reviewer_name}` | `{entry.model}` | `{entry.provider}` | "
-                f"`{entry.verdict}` | `{entry.artifact_path}` |"
+                f"| `{entry.reviewer_name}` | `{entry.model}` | `{entry.sandbox}` | "
+                f"`{entry.provider}` | `{entry.verdict}` | `{entry.artifact_path}` |"
             )
         lines.extend(["", "## Summary", report.summary, ""])
         if deterministic_violations:
@@ -1908,16 +2031,23 @@ class NaradaPipeline:
         issue: GitHubIssue,
         audit: ReleaseAuditOutput,
         usage: StageUsage,
+        sandbox: str = "",
         fallback_note: str = "",
     ) -> str:
         lines = [
-            f"# Step 06 — Concurrent Cross-Family Release Audit (Issue #{issue.number})",
+            f"# Step 06 — Concurrent Independent Release Audit (Issue #{issue.number})",
             "",
             f"- **Model:** `{usage.model}`",
             f"- **Provider:** `{usage.provider}`",
-            f"- **Verdict:** `{audit.verdict}`",
-            f"- **Tokens:** `{usage.total_tokens:,}`",
         ]
+        if sandbox:
+            lines.append(f"- **Sandbox:** `{sandbox}`")
+        lines.extend(
+            [
+                f"- **Verdict:** `{audit.verdict}`",
+                f"- **Tokens:** `{usage.total_tokens:,}`",
+            ]
+        )
         if fallback_note:
             lines.append(f"- **Routing Note:** {fallback_note}")
         lines.extend(["", "## Summary", audit.summary, "", "## Spec-vs-Diff Drift"])

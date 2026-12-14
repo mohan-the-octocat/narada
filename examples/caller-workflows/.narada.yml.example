@@ -16,13 +16,13 @@ merge_method: squash
 # Repo-relative folder where SDLC artifacts are committed
 artifact_dir: docs/narada
 
-# Dual concurrent cross-family reviews on Steps 05 & 06 (GEAP Model Garden)
+# Dual concurrent 2-sandbox reviews on Steps 05 & 06 (default: 1P Carbon & Neon in separate sandboxes)
 # mode: auto | required | disabled
 cross_review_mode: auto
-# provider: vertex_anthropic (Claude) | vertex_openapi (DeepSeek/Qwen/Llama/Mistral MaaS)
-cross_review_provider: vertex_anthropic
-sec_cross_model: claude-opus-5-5
-release_cross_model: claude-opus-5-5
+# provider: antigravity_sdk (default 1P 2-sandbox) | vertex_anthropic | vertex_openapi
+cross_review_provider: antigravity_sdk
+sec_cross_model: gemini-4-neon
+release_cross_model: gemini-4-carbon
 
 # Additional engineering rules appended to every Narada stage prompt
 extra_instructions: |

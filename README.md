@@ -1,6 +1,6 @@
 # Narada — Autonomous 6-Step Software Factory on Google Antigravity SDK
 
-**Narada** is a GitHub Actions SDLC agent built on the **Google Antigravity Python SDK** (`google-antigravity`) and **GEAP / Vertex AI Model Garden**. Given a GitHub Issue number (or the `"Narada"` issue label), Narada orchestrates **8 Antigravity Skills**, **5 parallel `gemini-4-neon` PRD review sub-agents**, **isolated Git worktrees**, **zero-context QA**, **dual concurrent cross-family Security & Release reviews** (1P Gemini 4 + non-1P GEAP Model Garden `claude-opus-5-5`), and **deterministic Layer-1 safety policies** — posting live step-by-step updates and permanent commit-SHA artifact links directly on the GitHub Issue.
+**Narada** is a GitHub Actions SDLC agent built on the **Google Antigravity Python SDK** (`google-antigravity`). Given a GitHub Issue number (or the `"Narada"` issue label), Narada orchestrates **8 Antigravity Skills**, **5 parallel `gemini-4-neon` PRD review sub-agents**, **isolated Git worktrees**, **zero-context QA**, **dual concurrent 2-sandbox Security & Release reviews** (distinct 1P Gemini 4 models — `gemini-4-carbon` & `gemini-4-neon` — running in separate isolated sandboxes, with optional GEAP Model Garden support), and **deterministic Layer-1 safety policies** — posting live step-by-step updates and permanent commit-SHA artifact links directly on the GitHub Issue.
 
 ---
 
@@ -19,8 +19,8 @@
 | **02C** | `system-architect` | 1P Antigravity SDK | `gemini-4-carbon` | `02C-FUNCTIONAL-SPEC.md`, `02D-IMPLEMENTATION-PLAN.md` | **Gate #1** |
 | **03** | `feature-builder` *(parallel worktrees & repairs)* | 1P Antigravity SDK *(OS Sandbox)* | `gemini-4-neon` | Commits on `narada/issue-<N>` | — |
 | **04** | `blackbox-qa` *(zero-context)* | 1P Antigravity SDK | `gemini-4-hydrogen` | `04-QA-REPORT.md` | *Shift Left* |
-| **05** | **Dual `sec-reviewer`** *(concurrent)* | 1P Read-Only SDK + **GEAP Model Garden** | `gemini-4-carbon` + **`claude-opus-5-5`** | `05-reviews/*.md` + `05-SECURITY-REVIEW.md` + `audit-log.jsonl` | **Gate #2** |
-| **06** | **Dual `release-integrator`** *(concurrent)* | 1P SDK + **GEAP Release Audit** | `gemini-4-neon` + **`claude-opus-5-5`** | `06-reviews/release-audit-*.md` + `06-WALKTHROUGH.md` | **Gate #3** |
+| **05** | **Dual `sec-reviewer`** *(concurrent · 2 sandboxes)* | Sandbox 1 (`sec-sandbox-1`) + Sandbox 2 (`sec-sandbox-2`) *(Read-Only Worktrees)* | **`gemini-4-carbon`** + **`gemini-4-neon`** | `05-reviews/*.md` + `05-SECURITY-REVIEW.md` + `audit-log.jsonl` | **Gate #2** |
+| **06** | **Dual `release-integrator`** *(concurrent · 2 sandboxes)* | Sandbox 1 (`integration-workspace`) + Sandbox 2 (`release-audit-sandbox-2`) | **`gemini-4-neon`** + **`gemini-4-carbon`** | `06-reviews/release-audit-*.md` + `06-WALKTHROUGH.md` | **Gate #3** |
 
 *(All stage, specialist, and cross-family model pins can be overridden via `action.yml` inputs, `NARADA_MODEL_*` env vars, or `.narada.yml`.)*
 
@@ -34,17 +34,15 @@ Every step checkpoints and pushes its artifacts to `narada/issue-<N>` before com
 
 ---
 
-## Dual Concurrent Cross-Family Reviews (GEAP Model Garden)
+## Dual Concurrent 2-Sandbox Reviews (Carbon & Neon)
 
-Steps 05 and 06 run two independent reviewers concurrently via `asyncio.gather` under a **fail-closed quorum**:
-- **Step 05 Security Quorum:** Passes **only** if Reviewer 1 (`gemini-4-carbon`), Reviewer 2 (`claude-opus-5-5` via GEAP Model Garden), and Layer-1 deterministic diff checks all pass with zero test tampering.
-- **Step 06 Release Gate:** Auto-merge runs **only** if Reviewer 1 (`gemini-4-neon`) regression passes **and** Reviewer 2 (`claude-opus-5-5`) returns `APPROVE` (a `BLOCK` halts auto-merge with label `narada:release-blocked`).
-- **Supported GEAP Model Garden Transports (`cross-review-provider`):**
-  - `vertex_anthropic` *(default)*: Anthropic Claude models (e.g. `claude-opus-5-5`) via Vertex `:rawPredict` (`cross-review-location: global` or regional).
-  - `vertex_openapi`: Open-weight / partner MaaS frontier models (e.g. `deepseek-ai/deepseek-v4.1-flash-maas`, `qwen/qwen3-coder-480b-a35b-instruct-maas`) via Vertex `endpoints/openapi/chat/completions`.
-- **Fallback Policy (`cross-review-mode`):**
-  - `auto` *(default)*: Uses GEAP Model Garden whenever GCP ADC / WIF credentials and `GOOGLE_CLOUD_PROJECT` are present; otherwise transparently runs a distinct 1P Gemini model (`gemini-4-neon` in Step 05, `gemini-4-carbon` in Step 06) and marks the fallback on the issue.
-  - `required`: Fail-closed — escalates/blocks if GEAP Model Garden credentials or endpoints are unavailable.
+Steps 05 and 06 run two independent zero-context reviewers concurrently via `asyncio.gather` inside **two completely separate isolated sandboxes** (detached read-only Git worktrees outside the main workspace + isolated `app_data_dir`s) using **two distinct Gemini 4 models** under a **fail-closed quorum**:
+- **Step 05 Security Quorum:** Sandbox 1 (`gemini-4-carbon`) and Sandbox 2 (`gemini-4-neon`) both inspect the full diff independently in read-only worktrees. Passes **only** if both reviewers and Layer-1 deterministic diff checks pass with zero test tampering.
+- **Step 06 Release Gate:** Sandbox 1 (`gemini-4-neon`, integration workspace) runs final regressions and writes `06-WALKTHROUGH.md`, while Sandbox 2 (`gemini-4-carbon`, detached read-only worktree) concurrently audits spec-vs-diff drift and rollback safety. Auto-merge runs **only** if Reviewer 2 returns `APPROVE` (a `BLOCK` halts auto-merge with label `narada:release-blocked`).
+- **Supported Reviewer 2 Providers (`cross-review-provider`):**
+  - `antigravity_sdk` *(default)*: Runs Reviewer 2 as an isolated 1P Antigravity SDK agent in its own detached read-only sandbox worktree (`gemini-4-neon` for Step 05, `gemini-4-carbon` for Step 06) — works with just `GEMINI_API_KEY` or Vertex AI.
+  - `vertex_anthropic` *(optional GEAP Model Garden)*: Anthropic Claude models via Vertex `:rawPredict`.
+  - `vertex_openapi` *(optional GEAP Model Garden)*: Open-weight / partner MaaS frontier models (DeepSeek/Qwen/Llama/Mistral) via Vertex `endpoints/openapi/chat/completions`.
 
 ---
 
@@ -76,20 +74,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      # Authenticate to GCP for GEAP Model Garden (Claude Opus 5.5) cross-family reviews
-      - uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
       - uses: mohan-the-octocat/narada@v1
         with:
           issue-number: ${{ github.event.issue.number || inputs.issue_number }}
           github-token: ${{ github.token }}
           gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
-          vertex-project: ${{ vars.GOOGLE_CLOUD_PROJECT }}
           cross-review-mode: auto
-          sec-cross-model: claude-opus-5-5
-          release-cross-model: claude-opus-5-5
+          cross-review-provider: antigravity_sdk
+          sec-cross-model: gemini-4-neon
+          release-cross-model: gemini-4-carbon
 ```
 
 ### Option 2 — Reusable Workflow (`workflow_call`)

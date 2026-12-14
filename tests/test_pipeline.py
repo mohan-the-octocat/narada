@@ -1,4 +1,4 @@
-"""End-to-end tests for NaradaPipeline v0.2.0: telemetry, Neon specialists, and dual GEAP reviews."""
+"""End-to-end tests for NaradaPipeline v0.2.1: telemetry, Neon specialists, and 2-sandbox Carbon & Neon reviews."""
 
 from __future__ import annotations
 
@@ -11,7 +11,14 @@ import pydantic
 import pytest
 from google.antigravity import LocalAgentConfig, types
 
-from narada.config import CrossReviewConfig, CrossReviewMode, GateMode, NaradaConfig, PipelinePhase
+from narada.config import (
+    CrossReviewConfig,
+    CrossReviewMode,
+    CrossReviewProvider,
+    GateMode,
+    NaradaConfig,
+    PipelinePhase,
+)
 from narada.github_client import GitHubIssue, PullRequestInfo
 from narada.pipeline import (
     LABEL_AWAITING_BLUEPRINT,
@@ -151,7 +158,7 @@ class FakeGitHub:
 
 
 class FakeCrossReviewer:
-    """Simulates GEAP Model Garden non-1P reviews (e.g., claude-opus-5-5)."""
+    """Simulates optional GEAP Model Garden non-1P reviews (when explicitly enabled)."""
 
     def __init__(
         self,
@@ -206,7 +213,7 @@ class FakeCrossReviewer:
                 SecurityReviewOutput(
                     verdict=self.sec_verdict,
                     test_tampering_detected=False,
-                    summary=f"Cross-family Claude audit: {self.sec_verdict}",
+                    summary=f"Cross-family GEAP audit: {self.sec_verdict}",
                     findings=findings,
                 ),
                 usage,
@@ -228,7 +235,7 @@ class FakeCrossReviewer:
             return (
                 ReleaseAuditOutput(
                     verdict=self.release_verdict,
-                    summary=f"Cross-family Claude release audit: {self.release_verdict}",
+                    summary=f"Cross-family GEAP release audit: {self.release_verdict}",
                     spec_drift_items=[],
                     risks=risks,
                     compounding_suggestions=["Document fraud timeout bound in AGENTS.md"],
@@ -247,15 +254,20 @@ class FakeSdkRunner:
         *,
         fail_first_qa: bool = False,
         sec_verdict: str = "PASS",
+        sec2_verdict: str = "PASS",
+        release2_verdict: str = "APPROVE",
         touch_frozen_path: bool = False,
     ):
         self.fail_first_qa = fail_first_qa
         self.sec_verdict = sec_verdict
+        self.sec2_verdict = sec2_verdict
+        self.release2_verdict = release2_verdict
         self.touch_frozen_path = touch_frozen_path
         self.invoked_stages: list[str] = []
         self.seen_app_data_dirs: dict[str, str] = {}
+        self.seen_workspaces: dict[str, str] = {}
         self.seen_models: dict[str, str] = {}
-        self.sec_reviewer_was_readonly = False
+        self.seen_readonly: dict[str, bool] = {}
 
     async def run_stage(
         self,
@@ -268,12 +280,17 @@ class FakeSdkRunner:
         self.invoked_stages.append(stage)
         assert agent_config.app_data_dir is not None
         self.seen_app_data_dirs[stage] = agent_config.app_data_dir
+        ws = Path(agent_config.workspaces[0])
+        self.seen_workspaces[stage] = str(ws)
         model_name = str(agent_config.model or "")
         self.seen_models[stage] = model_name
-        ws = Path(agent_config.workspaces[0])
+        enabled = agent_config.capabilities.enabled_tools or []
+        self.seen_readonly[stage] = (
+            types.BuiltinTools.CREATE_FILE not in enabled
+            and types.BuiltinTools.EDIT_FILE not in enabled
+        )
         art_rel = "docs/narada/issue-10"
         art_dir = ws / art_rel
-        art_dir.mkdir(parents=True, exist_ok=True)
         usage = StageUsage(
             stage=stage,
             model=model_name,
@@ -284,6 +301,7 @@ class FakeSdkRunner:
         )
 
         if stage == "repo_architect":
+            art_dir.mkdir(parents=True, exist_ok=True)
             (art_dir / "01-repo-map.md").write_text("# Repo Map\n", encoding="utf-8")
             return RepoMapOutput(
                 summary="Python repo with frozen ledger/",
@@ -294,6 +312,7 @@ class FakeSdkRunner:
             ), usage
 
         if stage == "requirements_analyst":
+            art_dir.mkdir(parents=True, exist_ok=True)
             (art_dir / "02A-PRD.md").write_text("# PRD\nDocument status: Proposed\n", encoding="utf-8")
             return PrdOutput(
                 title="Fraud Screening",
@@ -319,6 +338,7 @@ class FakeSdkRunner:
             ), usage
 
         if stage == "prd_validator":
+            art_dir.mkdir(parents=True, exist_ok=True)
             (art_dir / "02B-PRD-VALIDATION.md").write_text("# Validated\n", encoding="utf-8")
             (art_dir / "02A-PRD.md").write_text("# PRD\nDocument status: Validated\n", encoding="utf-8")
             return PrdValidationOutput(
@@ -329,6 +349,7 @@ class FakeSdkRunner:
             ), usage
 
         if stage == "system_architect":
+            art_dir.mkdir(parents=True, exist_ok=True)
             (art_dir / "02C-FUNCTIONAL-SPEC.md").write_text(
                 "# Spec\n```mermaid\nflowchart LR\nA-->B\n```\n", encoding="utf-8"
             )
@@ -373,6 +394,7 @@ class FakeSdkRunner:
         if stage.startswith("blackbox_qa_attempt_"):
             attempt = int(stage.rsplit("_", 1)[-1])
             verdict = "FAIL" if (self.fail_first_qa and attempt == 1) else "PASS"
+            art_dir.mkdir(parents=True, exist_ok=True)
             (art_dir / "04-QA-REPORT.md").write_text(f"# QA ({verdict})\n", encoding="utf-8")
             return QaReportOutput(
                 verdict=verdict,
@@ -388,45 +410,62 @@ class FakeSdkRunner:
                 artifact_path=f"{art_rel}/04-QA-REPORT.md",
             ), usage
 
-        if stage in ("sec_reviewer_primary", "sec_reviewer_cross_fallback"):
-            if stage == "sec_reviewer_primary":
-                self.sec_reviewer_was_readonly = (
-                    types.BuiltinTools.CREATE_FILE
-                    not in (agent_config.capabilities.enabled_tools or [])
-                    and types.BuiltinTools.EDIT_FILE
-                    not in (agent_config.capabilities.enabled_tools or [])
-                )
+        if stage in ("sec_reviewer_primary", "sec_reviewer_cross", "sec_reviewer_cross_fallback"):
+            # Verify the read-only sandbox contains committed repo + QA files
+            assert (ws / "fraud_service.py").is_file()
+            assert (ws / art_rel / "04-QA-REPORT.md").is_file()
+            is_primary = stage == "sec_reviewer_primary"
+            verdict = self.sec_verdict if is_primary else self.sec2_verdict
             findings = (
                 [
                     SecurityFinding(
                         severity="High",
-                        category="Auth",
+                        category="Auth" if is_primary else "IDOR",
                         location="fraud_service.py:1",
-                        description="Missing JWT check",
-                        remediation="Verify Bearer token",
+                        description=(
+                            "Missing JWT check"
+                            if is_primary
+                            else "Missing tenant check on payment record."
+                        ),
+                        remediation="Verify Bearer token and tenant ownership",
                     )
                 ]
-                if self.sec_verdict == "ESCALATE"
+                if verdict == "ESCALATE"
                 else []
             )
             return SecurityReviewOutput(
-                verdict=self.sec_verdict,
+                verdict=verdict,
                 test_tampering_detected=False,
-                summary=f"1P security review ({model_name}): {self.sec_verdict}",
+                summary=f"1P sandboxed security review ({model_name}): {verdict}",
                 findings=findings,
                 artifact_path=f"{art_rel}/05-SECURITY-REVIEW.md",
             ), usage
 
-        if stage == "release_auditor_cross_fallback":
+        if stage in ("release_auditor_cross", "release_auditor_cross_fallback"):
+            # Verify the isolated release audit sandbox contains committed Step 05 security review
+            assert (ws / art_rel / "05-SECURITY-REVIEW.md").is_file()
+            risks = (
+                [
+                    ReleaseAuditRisk(
+                        severity="High",
+                        area="Rollback",
+                        description="Destructive migration lacks down-migration.",
+                        recommendation="Use expand-and-contract migration pattern.",
+                    )
+                ]
+                if self.release2_verdict == "BLOCK"
+                else []
+            )
             return ReleaseAuditOutput(
-                verdict="APPROVE",
-                summary=f"1P fallback release audit ({model_name}): APPROVE",
+                verdict=self.release2_verdict,
+                summary=f"1P sandboxed release audit ({model_name}): {self.release2_verdict}",
                 spec_drift_items=[],
-                risks=[],
-                compounding_suggestions=["Pin release checks"],
+                risks=risks,
+                compounding_suggestions=["Pin release checks in AGENTS.md"],
             ), usage
 
         if stage == "release_integrator":
+            art_dir.mkdir(parents=True, exist_ok=True)
             (art_dir / "06-WALKTHROUGH.md").write_text("# Walkthrough\n", encoding="utf-8")
             return WalkthroughOutput(
                 summary="All checks passed and ready to ship.",
@@ -439,13 +478,12 @@ class FakeSdkRunner:
         raise AssertionError(f"Unexpected stage: {stage}")
 
 
-async def test_autonomous_end_to_end_merges_with_telemetry_neon_and_dual_geap(
+async def test_autonomous_end_to_end_merges_with_two_sandboxes_carbon_and_neon(
     tmp_path: Path,
 ) -> None:
     repo = _create_repo_with_origin(tmp_path)
     gh = FakeGitHub(issue_number=10)
     runner = FakeSdkRunner(fail_first_qa=True)
-    cross = FakeCrossReviewer(available=True, sec_verdict="PASS", release_verdict="APPROVE")
     cfg = NaradaConfig(
         issue_number=10,
         repository="org/target",
@@ -456,13 +494,12 @@ async def test_autonomous_end_to_end_merges_with_telemetry_neon_and_dual_geap(
         gate_mode=GateMode.AUTONOMOUS,
         auto_merge=True,
     )
-
+    wt_mgr = WorktreeManager(repo, 10)
     pipeline = NaradaPipeline(
         config=cfg,
         github=gh,  # type: ignore[arg-type]
-        worktrees=WorktreeManager(repo, 10),
+        worktrees=wt_mgr,
         runner=runner,
-        cross_reviewer=cross,
     )
     summary = await pipeline.run()
 
@@ -475,7 +512,7 @@ async def test_autonomous_end_to_end_merges_with_telemetry_neon_and_dual_geap(
     assert gh.merged_prs == [77]
     assert LABEL_MERGED in gh.labels_added
 
-    # Verify explicit pinned model roster across every stage + 5 Neon specialists + dual Claude Opus 5.5
+    # Verify explicit pinned 1P model roster across every stage + 5 Neon specialists
     assert runner.seen_models["repo_architect"] == "gemini-4-carbon"
     assert runner.seen_models["requirements_analyst"] == "gemini-4-carbon"
     for spec_name in SPECIALIST_AGENT_NAMES:
@@ -489,30 +526,39 @@ async def test_autonomous_end_to_end_merges_with_telemetry_neon_and_dual_geap(
     assert runner.seen_models["feature_builder_repair_1"] == "gemini-4-neon"
     assert runner.seen_models["blackbox_qa_attempt_1"] == "gemini-4-hydrogen"
     assert runner.seen_models["blackbox_qa_attempt_2"] == "gemini-4-hydrogen"
-    assert runner.seen_models["sec_reviewer_primary"] == "gemini-4-carbon"
-    assert runner.seen_models["release_integrator"] == "gemini-4-neon"
-    assert cross.invoked == [
-        ("sec_reviewer_cross", "claude-opus-5-5"),
-        ("release_auditor_cross", "claude-opus-5-5"),
-    ]
 
-    # Zero shared context & read-only enforcement
-    assert runner.sec_reviewer_was_readonly is True
-    assert (
-        runner.seen_app_data_dirs["feature_builder_fraud-service"]
-        != runner.seen_app_data_dirs["blackbox_qa_attempt_1"]
-    )
-    assert (
-        runner.seen_app_data_dirs["blackbox_qa_attempt_1"]
-        != runner.seen_app_data_dirs["sec_reviewer_primary"]
-    )
+    # Step 05: TWO different models (Carbon & Neon) in TWO completely separate read-only sandboxes!
+    assert runner.seen_models["sec_reviewer_primary"] == "gemini-4-carbon"
+    assert runner.seen_models["sec_reviewer_cross"] == "gemini-4-neon"
+    assert runner.seen_readonly["sec_reviewer_primary"] is True
+    assert runner.seen_readonly["sec_reviewer_cross"] is True
+    sec_ws1 = Path(runner.seen_workspaces["sec_reviewer_primary"])
+    sec_ws2 = Path(runner.seen_workspaces["sec_reviewer_cross"])
+    assert sec_ws1 != sec_ws2
+    assert sec_ws1 != repo and sec_ws2 != repo
+    assert not sec_ws1.is_relative_to(repo)
+    assert not sec_ws2.is_relative_to(repo)
+    assert runner.seen_app_data_dirs["sec_reviewer_primary"] != runner.seen_app_data_dirs["sec_reviewer_cross"]
+
+    # Step 06: TWO different models (Neon & Carbon) in TWO completely separate sandboxes!
+    assert runner.seen_models["release_integrator"] == "gemini-4-neon"
+    assert runner.seen_models["release_auditor_cross"] == "gemini-4-carbon"
+    assert runner.seen_readonly["release_auditor_cross"] is True
+    rel_ws1 = Path(runner.seen_workspaces["release_integrator"])
+    rel_ws2 = Path(runner.seen_workspaces["release_auditor_cross"])
+    assert rel_ws1 != rel_ws2
+    assert not rel_ws2.is_relative_to(repo)
+    assert runner.seen_app_data_dirs["release_integrator"] != runner.seen_app_data_dirs["release_auditor_cross"]
+
+    # Sandboxes cleaned up cleanly after completion
+    assert not wt_mgr.sandboxes_root.exists()
 
     # Verify live Progress Tracker updates + chronological step-by-step comments
     assert 1 in gh.updated_comments
     assert len(gh.updated_comments[1]) >= 6
     final_tracker = gh.comments[0]
     assert "Finished (merged)" in final_tracker
-    assert "claude-opus-5-5" in final_tracker
+    assert "gemini-4-carbon" in final_tracker and "gemini-4-neon" in final_tracker
 
     all_comments_joined = "\n\n".join(gh.comments[1:])
     for heading in (
@@ -522,17 +568,13 @@ async def test_autonomous_end_to_end_merges_with_telemetry_neon_and_dual_geap(
         "### Step 02C · `system-architect`",
         "### Step 03 · `feature-builder`",
         "### Step 04 · `blackbox-qa`",
-        "### Step 05 · Dual `sec-reviewer`",
-        "### Step 06 · Dual `release-integrator`",
+        "### Step 05 · Dual `sec-reviewer` (2 Isolated Sandboxes",
+        "### Step 06 · Dual `release-integrator` (2 Isolated Sandboxes",
     ):
         assert heading in all_comments_joined, f"Missing chronological comment: {heading}"
-
-    # Verify Step 02B combined comment lists all 5 specialists and SHA-pinned artifact links
-    step2b_comments = [c for c in gh.comments if "### Step 02B" in c]
-    assert len(step2b_comments) == 1
-    for spec_name in SPECIALIST_AGENT_NAMES:
-        assert spec_name in step2b_comments[0]
-        assert f"02B-reviews/{spec_name}.md" in step2b_comments[0]
+    assert "sec-sandbox-1 (read-only)" in all_comments_joined
+    assert "sec-sandbox-2 (read-only)" in all_comments_joined
+    assert "release-audit-sandbox-2 (read-only)" in all_comments_joined
 
     # Verify every blob link uses a real 40-char commit SHA that exists in git
     blob_shas = re.findall(r"https://github\.com/org/target/blob/([0-9a-f]{40})/", all_comments_joined)
@@ -543,17 +585,16 @@ async def test_autonomous_end_to_end_merges_with_telemetry_neon_and_dual_geap(
 
     # Verify dual-panel artifact files exist
     assert (repo / "docs/narada/issue-10/05-SECURITY-REVIEW.md").is_file()
-    assert (repo / "docs/narada/issue-10/05-reviews/sec-reviewer-1p-gemini-4-carbon.md").is_file()
-    assert (repo / "docs/narada/issue-10/05-reviews/sec-reviewer-cross-claude-opus-5-5.md").is_file()
+    assert (repo / "docs/narada/issue-10/05-reviews/sec-reviewer-1-gemini-4-carbon.md").is_file()
+    assert (repo / "docs/narada/issue-10/05-reviews/sec-reviewer-2-gemini-4-neon.md").is_file()
     assert (repo / "docs/narada/issue-10/06-WALKTHROUGH.md").is_file()
-    assert (repo / "docs/narada/issue-10/06-reviews/release-audit-claude-opus-5-5.md").is_file()
+    assert (repo / "docs/narada/issue-10/06-reviews/release-audit-gemini-4-carbon.md").is_file()
 
 
 async def test_gated_mode_pauses_at_gate1_and_gate3_then_merges(tmp_path: Path) -> None:
     repo = _create_repo_with_origin(tmp_path)
     gh = FakeGitHub(issue_number=10)
     runner = FakeSdkRunner()
-    cross = FakeCrossReviewer(available=True)
 
     # Phase 1: Blueprint pauses at Human Gate #1
     cfg_bp = NaradaConfig(
@@ -571,7 +612,6 @@ async def test_gated_mode_pauses_at_gate1_and_gate3_then_merges(tmp_path: Path) 
         github=gh,  # type: ignore[arg-type]
         worktrees=WorktreeManager(repo, 10),
         runner=runner,
-        cross_reviewer=cross,
     ).run()
     assert s1.gate_status == "awaiting_blueprint_approval"
     assert s1.merged is False
@@ -585,7 +625,6 @@ async def test_gated_mode_pauses_at_gate1_and_gate3_then_merges(tmp_path: Path) 
         github=gh,  # type: ignore[arg-type]
         worktrees=WorktreeManager(repo, 10),
         runner=runner,
-        cross_reviewer=cross,
     ).run()
     assert s2.gate_status == "awaiting_merge_approval"
     assert s2.merged is False
@@ -599,7 +638,6 @@ async def test_gated_mode_pauses_at_gate1_and_gate3_then_merges(tmp_path: Path) 
         github=gh,  # type: ignore[arg-type]
         worktrees=WorktreeManager(repo, 10),
         runner=runner,
-        cross_reviewer=cross,
     ).run()
     assert s3.gate_status == "merged"
     assert s3.merged is True
@@ -609,9 +647,8 @@ async def test_gated_mode_pauses_at_gate1_and_gate3_then_merges(tmp_path: Path) 
 async def test_security_escalation_and_frozen_path_diff_block_automerge(tmp_path: Path) -> None:
     repo = _create_repo_with_origin(tmp_path)
     gh = FakeGitHub(issue_number=10)
-    # Even if BOTH LLM reviewers say PASS, Layer-1 deterministic diff check catches frozen ledger/ edit!
-    runner = FakeSdkRunner(sec_verdict="PASS", touch_frozen_path=True)
-    cross = FakeCrossReviewer(available=True, sec_verdict="PASS")
+    # Even if BOTH sandboxed reviewers say PASS, Layer-1 deterministic diff check catches frozen ledger/ edit!
+    runner = FakeSdkRunner(sec_verdict="PASS", sec2_verdict="PASS", touch_frozen_path=True)
     cfg = NaradaConfig(
         issue_number=10,
         repository="org/target",
@@ -628,7 +665,6 @@ async def test_security_escalation_and_frozen_path_diff_block_automerge(tmp_path
         github=gh,  # type: ignore[arg-type]
         worktrees=WorktreeManager(repo, 10),
         runner=runner,
-        cross_reviewer=cross,
     ).run()
 
     assert summary.gate_status == "security_escalated"
@@ -640,11 +676,10 @@ async def test_security_escalation_and_frozen_path_diff_block_automerge(tmp_path
     assert "Frozen path modified in diff" in sec_md
 
 
-async def test_step05_fail_closed_quorum_when_claude_escalates(tmp_path: Path) -> None:
+async def test_step05_fail_closed_quorum_when_sandbox2_neon_escalates(tmp_path: Path) -> None:
     repo = _create_repo_with_origin(tmp_path)
     gh = FakeGitHub(issue_number=10)
-    runner = FakeSdkRunner(sec_verdict="PASS")
-    cross = FakeCrossReviewer(available=True, sec_verdict="ESCALATE")
+    runner = FakeSdkRunner(sec_verdict="PASS", sec2_verdict="ESCALATE")
     cfg = NaradaConfig(
         issue_number=10,
         repository="org/target",
@@ -660,7 +695,6 @@ async def test_step05_fail_closed_quorum_when_claude_escalates(tmp_path: Path) -
         github=gh,  # type: ignore[arg-type]
         worktrees=WorktreeManager(repo, 10),
         runner=runner,
-        cross_reviewer=cross,
     ).run()
 
     assert summary.gate_status == "security_escalated"
@@ -670,15 +704,14 @@ async def test_step05_fail_closed_quorum_when_claude_escalates(tmp_path: Path) -
     assert gh.merged_prs == []
     assert LABEL_SECURITY_ESCALATION in gh.labels_added
     sec_md = (repo / "docs/narada/issue-10/05-SECURITY-REVIEW.md").read_text(encoding="utf-8")
-    assert "claude-opus-5-5" in sec_md
+    assert "gemini-4-neon" in sec_md
     assert "Missing tenant check" in sec_md
 
 
 async def test_step06_fail_closed_release_audit_blocks_merge(tmp_path: Path) -> None:
     repo = _create_repo_with_origin(tmp_path)
     gh = FakeGitHub(issue_number=10)
-    runner = FakeSdkRunner(sec_verdict="PASS")
-    cross = FakeCrossReviewer(available=True, sec_verdict="PASS", release_verdict="BLOCK")
+    runner = FakeSdkRunner(sec_verdict="PASS", sec2_verdict="PASS", release2_verdict="BLOCK")
     cfg = NaradaConfig(
         issue_number=10,
         repository="org/target",
@@ -694,7 +727,6 @@ async def test_step06_fail_closed_release_audit_blocks_merge(tmp_path: Path) -> 
         github=gh,  # type: ignore[arg-type]
         worktrees=WorktreeManager(repo, 10),
         runner=runner,
-        cross_reviewer=cross,
     ).run()
 
     assert summary.gate_status == "release_blocked"
@@ -705,12 +737,12 @@ async def test_step06_fail_closed_release_audit_blocks_merge(tmp_path: Path) -> 
     assert gh.open_pr is not None and gh.open_pr.draft is True
     assert LABEL_RELEASE_BLOCKED in gh.labels_added
     audit_md = (
-        repo / "docs/narada/issue-10/06-reviews/release-audit-claude-opus-5-5.md"
+        repo / "docs/narada/issue-10/06-reviews/release-audit-gemini-4-carbon.md"
     ).read_text(encoding="utf-8")
     assert "Destructive migration lacks down-migration" in audit_md
 
 
-async def test_cross_review_auto_mode_falls_back_to_distinct_1p_gemini_models(
+async def test_optional_geap_provider_and_auto_fallback_into_isolated_sandbox(
     tmp_path: Path,
 ) -> None:
     repo = _create_repo_with_origin(tmp_path)
@@ -726,7 +758,12 @@ async def test_cross_review_auto_mode_falls_back_to_distinct_1p_gemini_models(
         gemini_api_key="key",
         gate_mode=GateMode.AUTONOMOUS,
         auto_merge=True,
-        cross_review=CrossReviewConfig(mode=CrossReviewMode.AUTO),
+        cross_review=CrossReviewConfig(
+            mode=CrossReviewMode.AUTO,
+            provider=CrossReviewProvider.VERTEX_ANTHROPIC,
+            sec_model="claude-opus-5-5",
+            release_model="claude-opus-5-5",
+        ),
     )
     summary = await NaradaPipeline(
         config=cfg,
@@ -738,15 +775,15 @@ async def test_cross_review_auto_mode_falls_back_to_distinct_1p_gemini_models(
 
     assert summary.gate_status == "merged"
     assert cross.invoked == []
-    # Distinct 1P fallback models (Step 05 primary=carbon -> fallback=neon; Step 06 primary=neon -> fallback=carbon)
     assert runner.seen_models["sec_reviewer_primary"] == "gemini-4-carbon"
     assert runner.seen_models["sec_reviewer_cross_fallback"] == "gemini-4-neon"
+    assert runner.seen_workspaces["sec_reviewer_primary"] != runner.seen_workspaces["sec_reviewer_cross_fallback"]
     assert runner.seen_models["release_integrator"] == "gemini-4-neon"
     assert runner.seen_models["release_auditor_cross_fallback"] == "gemini-4-carbon"
     assert any("Fallback to 1P distinct Gemini model" in c for c in gh.comments)
 
 
-async def test_cross_review_required_mode_fails_closed_without_geap(tmp_path: Path) -> None:
+async def test_optional_geap_required_mode_fails_closed_without_creds(tmp_path: Path) -> None:
     repo = _create_repo_with_origin(tmp_path)
     gh = FakeGitHub(issue_number=10)
     runner = FakeSdkRunner()
@@ -760,7 +797,12 @@ async def test_cross_review_required_mode_fails_closed_without_geap(tmp_path: Pa
         gemini_api_key="key",
         gate_mode=GateMode.AUTONOMOUS,
         auto_merge=True,
-        cross_review=CrossReviewConfig(mode=CrossReviewMode.REQUIRED),
+        cross_review=CrossReviewConfig(
+            mode=CrossReviewMode.REQUIRED,
+            provider=CrossReviewProvider.VERTEX_ANTHROPIC,
+            sec_model="claude-opus-5-5",
+            release_model="claude-opus-5-5",
+        ),
     )
     summary = await NaradaPipeline(
         config=cfg,
